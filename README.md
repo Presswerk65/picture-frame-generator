@@ -28,6 +28,7 @@ The frame assembles **without tools and without glue**.
 - **Printer presets** for all Prusa and Bambu Lab printers (bed size can also be entered manually)
 - 3D preview (z-buffer renderer) of each part in print orientation, or of the complete assembled frame including clip-on feet (checkbox "Complete frame")
 - Exports all STL files plus assembly instructions and the configuration
+- **File menu**: new, open and save configurations (JSON, also the `config.json` written with the STL files), choose the output folder, export – with keyboard shortcuts (Ctrl+N/O/S, Ctrl+Shift+S, Ctrl+E, Ctrl+Q); the window title shows the file name and unsaved changes
 - **Languages**: English and German (user interface, messages and instructions); defaults to the system language
 
 ## Tool-free design

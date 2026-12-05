@@ -6,6 +6,7 @@ use crate::mesh::Mesh;
 use crate::params::*;
 use crate::tr;
 use eframe::egui::{self, Color32, Pos2, Sense, Stroke, Vec2};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Instant;
 
@@ -43,6 +44,11 @@ struct App {
     preview_tex: Option<egui::TextureHandle>,
     output_dir: String,
     status: String,
+    /// file of the current configuration (None: not saved yet)
+    config_path: Option<PathBuf>,
+    /// configuration as last saved/opened, to detect unsaved changes
+    saved: Params,
+    title: String,
 }
 
 impl Default for App {
@@ -50,11 +56,15 @@ impl Default for App {
         let output_dir = std::env::var("HOME")
             .map(|h| format!("{h}/picture_frame_stl"))
             .unwrap_or_else(|_| "picture_frame_stl".into());
+        let p = Params {
+            language: Language::from_system(),
+            ..Params::default()
+        };
         App {
-            p: Params {
-                language: Language::from_system(),
-                ..Params::default()
-            },
+            saved: p.clone(),
+            p,
+            config_path: None,
+            title: String::new(),
             result: None,
             result_params: None,
             job: None,
@@ -67,6 +77,241 @@ impl Default for App {
             preview_tex: None,
             output_dir,
             status: String::new(),
+        }
+    }
+}
+
+/// Menu commands
+#[derive(Clone, Copy, PartialEq)]
+enum Cmd {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    ChooseFolder,
+    Export,
+    Quit,
+}
+
+impl App {
+    /// Unsaved changes? (the language is a user interface setting, not part of the design)
+    fn dirty(&self) -> bool {
+        let mut a = self.p.clone();
+        a.language = self.saved.language;
+        a != self.saved
+    }
+
+    fn file_dialog(&self) -> rfd::FileDialog {
+        let l = self.p.language;
+        let mut d = rfd::FileDialog::new().add_filter(
+            tr!(l, "Frame configuration", "Rahmen-Konfiguration"),
+            &["json"],
+        );
+        if let Some(dir) = self.config_path.as_ref().and_then(|p| p.parent()) {
+            d = d.set_directory(dir);
+        } else if let Ok(h) = std::env::var("HOME") {
+            d = d.set_directory(h);
+        }
+        d
+    }
+
+    fn run(&mut self, cmd: Cmd, ctx: &egui::Context) {
+        let l = self.p.language;
+        match cmd {
+            Cmd::New => {
+                self.p = Params {
+                    language: l,
+                    ..Params::default()
+                };
+                self.saved = self.p.clone();
+                self.config_path = None;
+                self.status = tr!(l, "New configuration.", "Neue Konfiguration.").into();
+            }
+            Cmd::Open => {
+                if let Some(path) = self.file_dialog().set_title(tr!(l, "Open configuration", "Konfiguration öffnen")).pick_file() {
+                    self.open(&path);
+                }
+            }
+            Cmd::Save => match self.config_path.clone() {
+                Some(path) => self.save(&path),
+                None => self.run(Cmd::SaveAs, ctx),
+            },
+            Cmd::SaveAs => {
+                let name = self
+                    .config_path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| {
+                        format!("frame_{:.0}x{:.0}.json", self.p.picture_width, self.p.picture_height)
+                    });
+                if let Some(mut path) = self
+                    .file_dialog()
+                    .set_title(tr!(l, "Save configuration", "Konfiguration speichern"))
+                    .set_file_name(name)
+                    .save_file()
+                {
+                    if path.extension().is_none() {
+                        path.set_extension("json");
+                    }
+                    self.save(&path);
+                }
+            }
+            Cmd::ChooseFolder => {
+                if let Some(dir) = rfd::FileDialog::new()
+                    .set_title(tr!(l, "Output folder for the STL files", "Zielordner für die STL-Dateien"))
+                    .set_directory(&self.output_dir)
+                    .pick_folder()
+                {
+                    self.output_dir = dir.to_string_lossy().into_owned();
+                }
+            }
+            Cmd::Export => self.export(),
+            Cmd::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        }
+    }
+
+    fn open(&mut self, path: &Path) {
+        let l = self.p.language;
+        let res = std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|s| serde_json::from_str::<Params>(&s).map_err(|e| e.to_string()));
+        let name = path.display();
+        match res {
+            Ok(mut p) => {
+                p.language = l; // keep the user interface language
+                self.p = p;
+                self.saved = self.p.clone();
+                self.config_path = Some(path.to_path_buf());
+                self.selected = 0;
+                self.status = tr!(l, format!("Opened {name}."), format!("{name} geöffnet."));
+            }
+            Err(e) => {
+                self.status = tr!(
+                    l,
+                    format!("Could not open {name}: {e}"),
+                    format!("{name} konnte nicht geöffnet werden: {e}")
+                )
+            }
+        }
+    }
+
+    fn save(&mut self, path: &Path) {
+        let l = self.p.language;
+        let name = path.display();
+        let res = serde_json::to_string_pretty(&self.p)
+            .map_err(std::io::Error::other)
+            .and_then(|s| std::fs::write(path, s));
+        match res {
+            Ok(()) => {
+                self.saved = self.p.clone();
+                self.config_path = Some(path.to_path_buf());
+                self.status = tr!(l, format!("Saved to {name}."), format!("Gespeichert unter {name}."));
+            }
+            Err(e) => {
+                self.status = tr!(
+                    l,
+                    format!("Could not save {name}: {e}"),
+                    format!("{name} konnte nicht gespeichert werden: {e}")
+                )
+            }
+        }
+    }
+
+    fn export_ready(&self) -> bool {
+        matches!(self.result, Some(Ok(_))) && self.result_params.as_ref() == Some(&self.p)
+    }
+
+    fn export(&mut self) {
+        let l = self.p.language;
+        if !self.export_ready() {
+            return;
+        }
+        if let Some(Ok(d)) = &self.result {
+            self.status = match export::export(d, &self.p, Path::new(&self.output_dir)) {
+                Ok(f) => {
+                    let (n, dir) = (f.len(), &self.output_dir);
+                    tr!(
+                        l,
+                        format!("{n} files written to {dir}."),
+                        format!("{n} Dateien nach {dir} geschrieben.")
+                    )
+                }
+                Err(e) => tr!(l, format!("Export failed: {e}"), format!("Export fehlgeschlagen: {e}")),
+            };
+        }
+    }
+
+    fn menu_bar(&mut self, ctx: &egui::Context) {
+        use egui::{Key, KeyboardShortcut, Modifiers};
+        let l = self.p.language;
+        let sc_new = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
+        let sc_open = KeyboardShortcut::new(Modifiers::COMMAND, Key::O);
+        let sc_save = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
+        let sc_save_as = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+        let sc_export = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
+        let sc_quit = KeyboardShortcut::new(Modifiers::COMMAND, Key::Q);
+
+        // keyboard shortcuts (the more specific one first)
+        let mut cmd = ctx.input_mut(|i| {
+            [
+                (sc_save_as, Cmd::SaveAs),
+                (sc_save, Cmd::Save),
+                (sc_new, Cmd::New),
+                (sc_open, Cmd::Open),
+                (sc_export, Cmd::Export),
+                (sc_quit, Cmd::Quit),
+            ]
+            .into_iter()
+            .find(|(sc, _)| i.consume_shortcut(sc))
+            .map(|(_, c)| c)
+        });
+
+        let ready = self.export_ready();
+        egui::TopBottomPanel::top("menu").show(ctx, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.menu_button(tr!(l, "File", "Datei"), |ui| {
+                    let item = |ui: &mut egui::Ui, text: &str, sc: &KeyboardShortcut, c: Cmd, enabled: bool| {
+                        let b = egui::Button::new(text).shortcut_text(ui.ctx().format_shortcut(sc));
+                        ui.add_enabled(enabled, b).clicked().then_some(c)
+                    };
+                    let mut picked = None;
+                    picked = picked.or(item(ui, tr!(l, "New", "Neu"), &sc_new, Cmd::New, true));
+                    picked = picked.or(item(ui, tr!(l, "Open…", "Öffnen…"), &sc_open, Cmd::Open, true));
+                    ui.separator();
+                    picked = picked.or(item(ui, tr!(l, "Save", "Speichern"), &sc_save, Cmd::Save, true));
+                    picked = picked.or(item(ui, tr!(l, "Save as…", "Speichern unter…"), &sc_save_as, Cmd::SaveAs, true));
+                    ui.separator();
+                    if ui.button(tr!(l, "Choose output folder…", "Zielordner wählen…")).clicked() {
+                        picked = Some(Cmd::ChooseFolder);
+                    }
+                    picked = picked.or(item(ui, tr!(l, "Export STL files", "STL-Dateien exportieren"), &sc_export, Cmd::Export, ready));
+                    ui.separator();
+                    picked = picked.or(item(ui, tr!(l, "Quit", "Beenden"), &sc_quit, Cmd::Quit, true));
+                    if picked.is_some() {
+                        cmd = picked;
+                    }
+                });
+            });
+        });
+        if let Some(c) = cmd {
+            self.run(c, ctx);
+        }
+
+        // window title: file name and unsaved marker
+        let name = self
+            .config_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| tr!(l, "Untitled", "Unbenannt").into());
+        let title = format!(
+            "{}{name} – Picture Frame Generator",
+            if self.dirty() { "● " } else { "" }
+        );
+        if title != self.title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.title = title;
         }
     }
 }
@@ -524,6 +769,7 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.update_design(ctx);
+        self.menu_bar(ctx);
 
         egui::SidePanel::left("parameters")
             .resizable(true)
@@ -542,30 +788,15 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.label(tr!(l, "Output folder:", "Zielordner:"));
                 ui.add(egui::TextEdit::singleline(&mut self.output_dir).desired_width(420.0));
-                let ready = matches!(self.result, Some(Ok(_)))
-                    && self.result_params.as_ref() == Some(&self.p);
+                if ui.button("…").on_hover_text(tr!(l, "Choose output folder…", "Zielordner wählen…")).clicked() {
+                    self.run(Cmd::ChooseFolder, ui.ctx());
+                }
+                let ready = self.export_ready();
                 if ui
                     .add_enabled(ready, egui::Button::new(tr!(l, "💾  Export STL files", "💾  STL-Dateien exportieren")))
                     .clicked()
                 {
-                    if let Some(Ok(d)) = &self.result {
-                        self.status =
-                            match export::export(d, &self.p, std::path::Path::new(&self.output_dir)) {
-                                Ok(f) => {
-                                    let (n, dir) = (f.len(), &self.output_dir);
-                                    tr!(
-                                        l,
-                                        format!("{n} files written to {dir}."),
-                                        format!("{n} Dateien nach {dir} geschrieben.")
-                                    )
-                                }
-                                Err(e) => tr!(
-                                    l,
-                                    format!("Export failed: {e}"),
-                                    format!("Export fehlgeschlagen: {e}")
-                                ),
-                            };
-                    }
+                    self.export();
                 }
             });
             if !self.status.is_empty() {
@@ -637,5 +868,40 @@ impl eframe::App for App {
                 ctx.request_repaint();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_and_open_configuration() {
+        let path = std::env::temp_dir().join(format!("pfg_test_{}.json", std::process::id()));
+        let mut app = App::default();
+        app.p.picture_width = 123.0;
+        app.p.back_fix = BackFix::RecessedButtons;
+        app.p.with_glass = true;
+        assert!(app.dirty());
+        app.save(&path);
+        assert!(!app.dirty());
+        assert_eq!(app.config_path.as_deref(), Some(path.as_path()));
+
+        let mut other = App::default();
+        other.p.language = Language::German;
+        other.open(&path);
+        assert_eq!(other.p.picture_width, 123.0);
+        assert_eq!(other.p.back_fix, BackFix::RecessedButtons);
+        assert!(other.p.with_glass);
+        // the user interface language is kept
+        assert_eq!(other.p.language, Language::German);
+        assert!(!other.dirty());
+
+        // broken file: error message, configuration unchanged
+        std::fs::write(&path, "{ not json").unwrap();
+        other.open(&path);
+        assert!(other.status.contains("nicht geöffnet"));
+        assert_eq!(other.p.picture_width, 123.0);
+        std::fs::remove_file(&path).unwrap();
     }
 }
