@@ -2,7 +2,9 @@
 //!
 //! Coordinates: x to the right (rear view), y up, z = print direction.
 //! The frame is printed face down (z = 0 is the front), the back panel sits
-//! flush in the rebate and is held by turn buttons that snap onto slotted pegs.
+//! in the rebate and is held either by turn buttons that snap onto slotted
+//! pegs (on top of the back or recessed in pockets) or by spring tabs in the
+//! panel that snap into pockets in the rebate wall.
 //!
 //! If the frame is split, the pieces are joined either by dovetails at the
 //! centre of the sides or by 45° mitres with hidden bow-tie keys that are
@@ -58,6 +60,21 @@ const DOWEL_CAP: f64 = 0.3;
 const KEY_MAX_DEPTH: f64 = 5.0;
 const KEY_FRONT_SKIN: f64 = 1.6;
 const KEY_CHAMFER: f64 = 0.3;
+
+/// Height of peg + button above the surface the button rests on
+const PEG_TOTAL: f64 = BUTTON_THICKNESS + 0.3 + PEG_HEAD_H;
+/// Radius swept by a turn button (plus clearance) – size of the pockets for recessed buttons
+const BUTTON_SWEEP: f64 = BUTTON_LENGTH + BUTTON_R + 0.6;
+
+/// Snap tabs in the back panel
+const SNAP_ENGAGE: f64 = 0.8; // how far the nub reaches into the rebate wall
+const SNAP_NUB_W: f64 = 8.0;
+const SNAP_BEAM: f64 = 1.8; // width of the spring beam
+const SNAP_SLOT: f64 = 2.0; // slot behind the beam (room to flex, fingernail)
+const SNAP_CLEAR: f64 = 0.2;
+const SNAP_MIN_PANEL: f64 = 2.0;
+/// Gap between back panel and rebate (per side)
+const PANEL_GAP: f64 = 0.3;
 
 const WALL: f64 = 1.2;
 const BED_MARGIN: f64 = 4.0;
@@ -758,36 +775,133 @@ fn foot_profile(frame_depth: f64, tilt_deg: f64, frame_height: f64) -> Vec<Vec<P
         -1000.0, 1000.0, 0.0, 1000.0,
     )]));
     let body = body.difference(&MultiPolygon::new(vec![slot]));
+    mp_to_rings(&body)
+}
+
+// ---------------------------------------------------------------------------
+// Polygon booleans (geo) for pockets and tabs
+// ---------------------------------------------------------------------------
+
+fn ring_area(r: &[P2]) -> f64 {
+    let n = r.len();
+    (0..n)
+        .map(|i| r[i][0] * r[(i + 1) % n][1] - r[(i + 1) % n][0] * r[i][1])
+        .sum::<f64>()
+        / 2.0
+}
+
+fn mp_to_rings(mp: &geo::MultiPolygon<f64>) -> Vec<Vec<P2>> {
+    use geo::LineString;
+    let to_ring = |ls: &LineString<f64>| -> Vec<P2> {
+        let mut v: Vec<P2> = ls.0.iter().map(|c| [c.x, c.y]).collect();
+        if v.len() > 1 && v.first() == v.last() {
+            v.pop();
+        }
+        v
+    };
     let mut rings = Vec::new();
-    for poly in body.0 {
-        let to_ring = |ls: &LineString<f64>| -> Vec<P2> {
-            let mut v: Vec<P2> = ls.0.iter().map(|c| [c.x, c.y]).collect();
-            if v.len() > 1 && v.first() == v.last() {
-                v.pop();
-            }
-            v
-        };
-        let area = |r: &Vec<P2>| -> f64 {
-            let n = r.len();
-            (0..n)
-                .map(|i| r[i][0] * r[(i + 1) % n][1] - r[(i + 1) % n][0] * r[i][1])
-                .sum::<f64>()
-                / 2.0
-        };
+    for poly in &mp.0 {
         let mut ext = to_ring(poly.exterior());
-        if area(&ext) < 0.0 {
+        if ext.len() < 3 {
+            continue;
+        }
+        if ring_area(&ext) < 0.0 {
             ext.reverse();
         }
         rings.push(ext);
         for hole in poly.interiors() {
             let mut h = to_ring(hole);
-            if area(&h) > 0.0 {
+            if h.len() < 3 {
+                continue;
+            }
+            if ring_area(&h) > 0.0 {
                 h.reverse();
             }
             rings.push(h);
         }
     }
     rings
+}
+
+/// Rings (outer CCW, holes CW) to a multipolygon.
+fn rings_to_mp(rings: &[Vec<P2>]) -> geo::MultiPolygon<f64> {
+    use geo::{LineString, MultiPolygon, Polygon};
+    let ls = |r: &Vec<P2>| LineString::from(r.iter().map(|p| (p[0], p[1])).collect::<Vec<_>>());
+    let outers: Vec<&Vec<P2>> = rings.iter().filter(|r| ring_area(r) > 0.0).collect();
+    let mut holes: Vec<Vec<LineString<f64>>> = vec![Vec::new(); outers.len()];
+    for h in rings.iter().filter(|r| ring_area(r) < 0.0) {
+        if let Some(i) = outers.iter().position(|o| point_in_rings(&[*o], h[0])) {
+            holes[i].push(ls(h));
+        }
+    }
+    MultiPolygon::new(
+        outers
+            .iter()
+            .zip(holes)
+            .map(|(o, h)| Polygon::new(ls(o), h))
+            .collect(),
+    )
+}
+
+fn boolean(rings: &[Vec<P2>], add: &[Vec<P2>], sub: &[Vec<P2>]) -> Vec<Vec<P2>> {
+    use geo::BooleanOps;
+    let mut mp = rings_to_mp(rings);
+    if !add.is_empty() {
+        mp = mp.union(&rings_to_mp(add));
+    }
+    if !sub.is_empty() {
+        mp = mp.difference(&rings_to_mp(sub));
+    }
+    mp_to_rings(&mp)
+}
+
+/// Rectangle in a local frame: origin `o`, tangent `t`, normal `n`;
+/// t-range [t0, t1], n-range [n0, n1]. Counter-clockwise.
+fn local_rect(o: P2, t: P2, n: P2, t0: f64, t1: f64, n0: f64, n1: f64) -> Vec<P2> {
+    let p = |a: f64, b: f64| [o[0] + a * t[0] + b * n[0], o[1] + a * t[1] + b * n[1]];
+    let mut r = vec![p(t0, n0), p(t1, n0), p(t1, n1), p(t0, n1)];
+    if ring_area(&r) < 0.0 {
+        r.reverse();
+    }
+    r
+}
+
+/// A place for a back panel fastener on side k of the rebate.
+#[derive(Clone, Copy, Debug)]
+struct Anchor {
+    k: usize,
+    s: f64,
+    /// peg position (PEG_OFFSET outside the rebate edge)
+    peg: P2,
+    /// point on the rebate edge
+    edge: P2,
+    /// outward normal (from the panel into the frame) and tangent
+    n: P2,
+    t: P2,
+    /// direction along t into which the fastener extends (0: both)
+    dir: f64,
+}
+
+/// Point on side k of the rebate at parameter s, offset by d along the outward normal.
+fn side_point(m: &Dims, k: usize, s: f64, d: f64) -> (P2, P2) {
+    let (u, t) = cut_dirs(Cut::Axis(k));
+    if matches!(m.inner, Outline::Ellipse) {
+        let (a, b) = (m.ar, m.br);
+        let (x, y) = if k % 2 == 0 {
+            let y = (s * t[1]).clamp(-b, b);
+            (u[0] * a * (1.0 - (y / b).powi(2)).max(0.0).sqrt(), y)
+        } else {
+            let x = (s * t[0]).clamp(-a, a);
+            (x, u[1] * b * (1.0 - (x / a).powi(2)).max(0.0).sqrt())
+        };
+        let nrm = [x / (a * a), y / (b * b)];
+        let len = (nrm[0] * nrm[0] + nrm[1] * nrm[1]).sqrt();
+        let n = [nrm[0] / len, nrm[1] / len];
+        ([x + d * n[0], y + d * n[1]], n)
+    } else {
+        let base = if k % 2 == 0 { m.ar } else { m.br };
+        ([u[0] * (base + d) + t[0] * s, u[1] * (base + d) + t[1] * s], u)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -871,11 +985,11 @@ pub fn generate(p: &Params) -> Result<Design, String> {
             l,
             format!(
                 "Frame too narrow: the frame width must be at least {min:.1} mm \
-                 (room for the turn button pegs behind the picture)."
+                 (room for the back panel fasteners behind the picture)."
             ),
             format!(
                 "Rahmen zu schmal: Die Rahmenbreite muss mindestens {min:.1} mm betragen \
-                 (Platz für die Drehriegel-Zapfen hinter dem Bild)."
+                 (Platz für die Rückwandbefestigung hinter dem Bild)."
             )
         ));
     }
@@ -932,8 +1046,20 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     }
 
     let mut front = p.front_wall;
-    let rebate_depth =
-        p.glass_thickness.max(0.0) + p.picture_thickness.max(0.0) + p.back_panel_thickness + 0.2;
+    if p.back_fix == BackFix::SnapTabs && p.back_panel_thickness < SNAP_MIN_PANEL {
+        return Err(tr!(
+            l,
+            format!("Snap tabs need a back panel of at least {SNAP_MIN_PANEL:.1} mm."),
+            format!("Rastlaschen brauchen eine Rückwand von mindestens {SNAP_MIN_PANEL:.1} mm.")
+        ));
+    }
+    // recessed turn buttons: the panel sits PEG_TOTAL below the back of the frame
+    let recess = if p.back_fix == BackFix::RecessedButtons { PEG_TOTAL } else { 0.0 };
+    let rebate_depth = p.glass_thickness.max(0.0)
+        + p.picture_thickness.max(0.0)
+        + p.back_panel_thickness
+        + 0.2
+        + recess;
 
     // Hanger: minimum depth
     let hanger_depth = match p.hanger {
@@ -1363,111 +1489,9 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         }
     }
 
-    // ---------------- Pegs for the turn buttons ----------------
-    let mut blocked_axis = [None; 4];
-    let mut blocked_circles: Vec<(P2, f64)> = Vec::new();
-    for (c, j) in cuts.iter().zip(&joints) {
-        if let Cut::Axis(k) = c {
-            blocked_axis[*k] = Some(j.length + j.clearance + 9.0);
-        }
-        if p.joint != Joint::Dowel {
-            let r = ((j.head / 2.0).powi(2) + j.length.powi(2)).sqrt() + j.clearance;
-            blocked_circles.push((j.center(), r + PEG_HEAD_R + 1.5));
-        }
-    }
-    let pegs = peg_positions(
-        &m,
-        &blocked_axis,
-        &blocked_circles,
-        &hangers,
-        &foot_x,
-        foot_width,
-        l,
-        &mut warnings,
-    );
-
-    // ---------------- Frame pieces ----------------
-    let mut parts = Vec::new();
-    let mut assembly: Vec<(Mesh, [u8; 3])> = Vec::new();
-    let mut zs = vec![0.0, m.depth, m.front];
-    if m.inner_chamfer > 0.0 {
-        zs.push(m.inner_chamfer);
-    }
-    zs.extend(m.profile.iter().map(|x| x.0));
-    if p.joint == Joint::HiddenKey && !cuts.is_empty() {
-        zs.push(key_z);
-    }
-    if p.joint == Joint::Dowel && !cuts.is_empty() {
-        zs.extend(dowel_profile.iter().map(|x| x.0));
-    }
-    for pi in 0..n_pieces {
-        let reference = piece_rings(&outer_q_back, Some(&rebate_q), &cuts, &joints, pi, Edge::Plain);
-        let my_hangers: Vec<HangerFeature> = hangers
-            .iter()
-            .copied()
-            .filter(|h| contains(&reference, h.center()))
-            .collect();
-        let mut zs = zs.clone();
-        for h in &my_hangers {
-            zs.extend(h.z_planes(m.depth));
-        }
-        zs.retain(|&z| z >= 0.0 && z <= m.depth);
-        zs.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        zs.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
-
-        let rings = |z: f64, zm: f64| -> Vec<Vec<P2>> {
-            let oq = m.outer_q(z);
-            let iq = if zm < m.front {
-                quarter(m.inner, m.aw, m.bw, (m.inner_chamfer - z).max(0.0))
-            } else {
-                m.rebate_q()
-            };
-            let mut rs = piece_rings(&oq, Some(&iq), &cuts, &joints, pi, edge_type(z, zm));
-            for h in &my_hangers {
-                if let Some(r) = h.ring(m.depth, z, zm) {
-                    rs.push(rev(r));
-                }
-            }
-            rs
-        };
-        let mut layers = Vec::new();
-        for w in zs.windows(2) {
-            let (z0, z1) = (w[0], w[1]);
-            let zm = (z0 + z1) / 2.0;
-            layers.push(Layer {
-                z0,
-                z1,
-                rings0: rings(z0, zm),
-                rings1: rings(z1, zm),
-            });
-        }
-        for c in pegs.iter().filter(|c| contains(&reference, **c)) {
-            layers.extend(peg_layers(*c, m.depth));
-        }
-        let mut mesh = build_mesh(&layers);
-        assembly.push((mesh.clone(), if pi % 2 == 0 { WOOD_A } else { WOOD_B }));
-        mesh.rotate_z(fit_angle(p, &reference).unwrap_or(0.0));
-        mesh.center_on_bed();
-        let single = n_pieces == 1;
-        parts.push(Part {
-            name: if single {
-                tr!(l, "Frame", "Rahmen").to_string()
-            } else {
-                let (n, pos) = (pi + 1, piece_position(&reference, ao, bo, l));
-                tr!(l, format!("Frame piece {n} – {pos}"), format!("Rahmen Teil {n} – {pos}"))
-            },
-            file: if single {
-                "frame.stl".into()
-            } else {
-                format!("frame_piece_{}.stl", pi + 1)
-            },
-            mesh,
-        });
-    }
-
-    // ---------------- Back panel ----------------
-    let ap = ar - 0.3;
-    let bp = br - 0.3;
+    // ---------------- Back panel (split) ----------------
+    let ap = ar - PANEL_GAP;
+    let bp = br - PANEL_GAP;
     let bp_q = quarter(inner, ap, bp, 0.0);
     let bp_joint = |c: Cut, scale: f64| -> JointGeo {
         let (u, t) = cut_dirs(c);
@@ -1508,13 +1532,300 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         "Die Rückwand ist zu gross für das Druckbett."
     ))?;
     let bp_pieces = bp_cuts.len().max(1);
+
+    // ---------------- Back panel fasteners ----------------
+    let mut blocked_axis = [None; 4];
+    let mut blocked_circles: Vec<(P2, f64)> = Vec::new();
+    for (c, j) in cuts.iter().zip(&joints) {
+        if let Cut::Axis(k) = c {
+            blocked_axis[*k] = Some(j.length + j.clearance + 9.0);
+        }
+        if p.joint != Joint::Dowel {
+            let r = ((j.head / 2.0).powi(2) + j.length.powi(2)).sqrt() + j.clearance;
+            blocked_circles.push((j.center(), r + PEG_HEAD_R + 1.5));
+        }
+    }
+    // snap slots must not cross the cuts of the back panel
+    let snap_len = (ar.min(br) - 8.0).clamp(14.0, 30.0);
+    let mut panel_axis = [None; 4];
+    if p.back_fix == BackFix::SnapTabs {
+        for (c, j) in bp_cuts.iter().zip(&bp_joints) {
+            if let Cut::Axis(k) = c {
+                panel_axis[*k] = Some(j.length + j.clearance + 2.0);
+            }
+        }
+    }
+    let outer_back = vec![full_ring(&quarter(outer, ao, bo, 0.0))];
+    // pocket of a recessed turn button (in the plane)
+    let button_pocket = |a: &Anchor| -> Vec<Vec<P2>> {
+        use geo::BooleanOps;
+        let r = BUTTON_SWEEP + 1.0;
+        let sh = BUTTON_R + 0.6;
+        let (t0, t1) = if a.dir > 0.0 { (-sh, r) } else { (-r, sh) };
+        let clip = local_rect(a.peg, a.t, a.n, t0, t1, -r, sh);
+        let disc = circle(a.peg, BUTTON_SWEEP, 48);
+        mp_to_rings(&rings_to_mp(&[disc]).intersection(&rings_to_mp(&[clip])))
+    };
+    type Check<'a> = Box<dyn Fn(&Anchor) -> bool + 'a>;
+    let (reach, short, dirs, check): (f64, f64, Vec<f64>, Check) = match p.back_fix {
+        BackFix::TurnButtons => (BUTTON_R, BUTTON_R, vec![0.0], Box::new(|_: &Anchor| true)),
+        BackFix::RecessedButtons => (
+            BUTTON_SWEEP,
+            BUTTON_R + 0.6,
+            vec![1.0, -1.0],
+            Box::new(|a: &Anchor| {
+                // the pocket must stay inside the frame with a minimum wall
+                let lim = BUTTON_R + 0.6 + WALL;
+                let r = BUTTON_SWEEP + WALL;
+                (0..36).all(|i| {
+                    let th = TAU * i as f64 / 36.0;
+                    let ct = r * th.cos();
+                    let ct = if a.dir > 0.0 { ct.max(-lim) } else { ct.min(lim) };
+                    let cn = (r * th.sin()).min(lim);
+                    let q = [
+                        a.peg[0] + ct * a.t[0] + cn * a.n[0],
+                        a.peg[1] + ct * a.t[1] + cn * a.n[1],
+                    ];
+                    contains(&outer_back, q)
+                })
+            }),
+        ),
+        BackFix::SnapTabs => {
+            let r = SNAP_NUB_W / 2.0 + 1.5;
+            (r, r, vec![0.0], Box::new(|_: &Anchor| true))
+        }
+    };
+    // snap pockets are shallow: hangers further away from the rebate do not interfere
+    let near_hangers: Vec<HangerFeature> = hangers
+        .iter()
+        .copied()
+        .filter(|h| {
+            if p.back_fix != BackFix::SnapTabs {
+                return true;
+            }
+            let y_min = match *h {
+                HangerFeature::Keyhole { yb, .. } => yb - KH_HEAD_R,
+                HangerFeature::Sawtooth { y0, .. } => y0,
+            };
+            let hw = h.half_width();
+            let cx = h.center()[0];
+            let y_reb = [cx - hw, cx, cx + hw]
+                .iter()
+                .map(|&x| y_at_x(&rebate_q.pts, x))
+                .fold(f64::NEG_INFINITY, f64::max);
+            y_min - y_reb < SNAP_ENGAGE + SNAP_CLEAR + WALL
+        })
+        .collect();
+    let (anchors, missing) = anchor_positions(
+        &m,
+        &blocked_axis,
+        &blocked_circles,
+        &near_hangers,
+        &foot_x,
+        foot_width,
+        reach,
+        short,
+        &dirs,
+        &panel_axis,
+        if p.back_fix == BackFix::SnapTabs { snap_len / 2.0 + 2.0 } else { 0.0 },
+        check.as_ref(),
+    );
+    if missing > 0 {
+        let sides = (0..4).filter(|k| anchors.iter().any(|a| a.k == *k)).count();
+        let msg = tr!(
+            l,
+            format!(
+                "{missing} back panel fastener(s) omitted for lack of space (joints, hanger, feet); \
+                 {} remain on {sides} sides.",
+                anchors.len()
+            ),
+            format!(
+                "{missing} Rückwandbefestigung(en) aus Platzgründen weggelassen (Verbindungen, \
+                 Aufhängung, Füsse); {} verbleiben auf {sides} Seiten.",
+                anchors.len()
+            )
+        );
+        if sides >= 3 {
+            info.push(msg);
+        } else {
+            warnings.push(msg);
+        }
+    }
+    let buttons = p.back_fix != BackFix::SnapTabs;
+    let pegs: Vec<P2> = if buttons { anchors.iter().map(|a| a.peg).collect() } else { Vec::new() };
+    // z where the turn buttons rest (= back of the back panel)
+    let button_z = m.depth - recess;
+    let panel_z = button_z - p.back_panel_thickness;
+    let nub_h = p.back_panel_thickness / 2.0;
+    // frame pockets: (z0, z1, contour, test point inside the frame)
+    let mut pockets: Vec<(f64, f64, Vec<Vec<P2>>, P2)> = Vec::new();
+    for a in &anchors {
+        let inside = [a.edge[0] + 0.6 * a.n[0], a.edge[1] + 0.6 * a.n[1]];
+        match p.back_fix {
+            BackFix::TurnButtons => {}
+            BackFix::RecessedButtons => pockets.push((button_z, m.depth, button_pocket(a), inside)),
+            BackFix::SnapTabs => {
+                let hw = SNAP_NUB_W / 2.0 + 0.3;
+                pockets.push((
+                    panel_z - 0.2,
+                    panel_z + nub_h + SNAP_CLEAR,
+                    vec![local_rect(a.edge, a.t, a.n, -hw, hw, -1.0, SNAP_ENGAGE + SNAP_CLEAR)],
+                    inside,
+                ));
+            }
+        }
+    }
+    let n_fasteners = anchors.len();
+
+    // ---------------- Frame pieces ----------------
+    let mut parts = Vec::new();
+    let mut assembly: Vec<(Mesh, [u8; 3])> = Vec::new();
+    let mut zs = vec![0.0, m.depth, m.front];
+    if m.inner_chamfer > 0.0 {
+        zs.push(m.inner_chamfer);
+    }
+    zs.extend(m.profile.iter().map(|x| x.0));
+    if p.joint == Joint::HiddenKey && !cuts.is_empty() {
+        zs.push(key_z);
+    }
+    if p.joint == Joint::Dowel && !cuts.is_empty() {
+        zs.extend(dowel_profile.iter().map(|x| x.0));
+    }
+    for pi in 0..n_pieces {
+        let reference = piece_rings(&outer_q_back, Some(&rebate_q), &cuts, &joints, pi, Edge::Plain);
+        let my_hangers: Vec<HangerFeature> = hangers
+            .iter()
+            .copied()
+            .filter(|h| contains(&reference, h.center()))
+            .collect();
+        let my_pockets: Vec<&(f64, f64, Vec<Vec<P2>>, P2)> =
+            pockets.iter().filter(|x| contains(&reference, x.3)).collect();
+        let mut zs = zs.clone();
+        for h in &my_hangers {
+            zs.extend(h.z_planes(m.depth));
+        }
+        for x in &my_pockets {
+            zs.push(x.0);
+            zs.push(x.1);
+        }
+        zs.retain(|&z| z >= 0.0 && z <= m.depth);
+        zs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        zs.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+
+        let rings = |z: f64, zm: f64| -> Vec<Vec<P2>> {
+            let oq = m.outer_q(z);
+            let iq = if zm < m.front {
+                quarter(m.inner, m.aw, m.bw, (m.inner_chamfer - z).max(0.0))
+            } else {
+                m.rebate_q()
+            };
+            let mut rs = piece_rings(&oq, Some(&iq), &cuts, &joints, pi, edge_type(z, zm));
+            for h in &my_hangers {
+                if let Some(r) = h.ring(m.depth, z, zm) {
+                    rs.push(rev(r));
+                }
+            }
+            let cut: Vec<Vec<P2>> = my_pockets
+                .iter()
+                .filter(|x| zm > x.0 && zm < x.1)
+                .flat_map(|x| x.2.iter().cloned())
+                .collect();
+            if cut.is_empty() {
+                rs
+            } else {
+                boolean(&rs, &[], &cut)
+            }
+        };
+        let mut layers = Vec::new();
+        for w in zs.windows(2) {
+            let (z0, z1) = (w[0], w[1]);
+            let zm = (z0 + z1) / 2.0;
+            layers.push(Layer {
+                z0,
+                z1,
+                rings0: rings(z0, zm),
+                rings1: rings(z1, zm),
+            });
+        }
+        for c in pegs.iter().filter(|c| contains(&reference, **c)) {
+            layers.extend(peg_layers(*c, button_z));
+        }
+        let mut mesh = build_mesh(&layers);
+        assembly.push((mesh.clone(), if pi % 2 == 0 { WOOD_A } else { WOOD_B }));
+        mesh.rotate_z(fit_angle(p, &reference).unwrap_or(0.0));
+        mesh.center_on_bed();
+        let single = n_pieces == 1;
+        parts.push(Part {
+            name: if single {
+                tr!(l, "Frame", "Rahmen").to_string()
+            } else {
+                let (n, pos) = (pi + 1, piece_position(&reference, ao, bo, l));
+                tr!(l, format!("Frame piece {n} – {pos}"), format!("Rahmen Teil {n} – {pos}"))
+            },
+            file: if single {
+                "frame.stl".into()
+            } else {
+                format!("frame_piece_{}.stl", pi + 1)
+            },
+            mesh,
+        });
+    }
+
+    // ---------------- Back panel ----------------
     for pi in 0..bp_pieces {
         let rings = piece_rings(&bp_q, None, &bp_cuts, &bp_joints, pi, Edge::Dovetail);
         let pos = piece_position(&rings, ap, bp, l);
         let angle = fit_angle(p, &rings).unwrap_or(0.0);
-        let mut mesh = build_mesh(&[Layer::prism(0.0, p.back_panel_thickness, rings)]);
+        let t = p.back_panel_thickness;
+        let mut layers = Vec::new();
+        let mine: Vec<&Anchor> = if p.back_fix == BackFix::SnapTabs {
+            anchors
+                .iter()
+                .filter(|a| contains(&rings, [a.edge[0] - 2.0 * a.n[0], a.edge[1] - 2.0 * a.n[1]]))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if mine.is_empty() {
+            layers.push(Layer::prism(0.0, t, rings.clone()));
+        } else {
+            // slot behind the spring beam (follows the edge, also on ovals)
+            let slots: Vec<Vec<P2>> = mine
+                .iter()
+                .map(|a| {
+                    let (d0, d1) = (-PANEL_GAP - SNAP_BEAM, -PANEL_GAP - SNAP_BEAM - SNAP_SLOT);
+                    let ns = 8;
+                    let ss: Vec<f64> = (0..=ns)
+                        .map(|i| a.s - snap_len / 2.0 + snap_len * i as f64 / ns as f64)
+                        .collect();
+                    let mut r: Vec<P2> = ss.iter().map(|&s| side_point(&m, a.k, s, d0).0).collect();
+                    r.extend(ss.iter().rev().map(|&s| side_point(&m, a.k, s, d1).0));
+                    if ring_area(&r) < 0.0 {
+                        r.reverse();
+                    }
+                    r
+                })
+                .collect();
+            // nub: 45° lead-in at the bottom (in 0.2 mm steps), then straight
+            let nub = |reach: f64| -> Vec<Vec<P2>> {
+                let hw = SNAP_NUB_W / 2.0;
+                mine.iter()
+                    .map(|a| local_rect(a.edge, a.t, a.n, -hw, hw, -PANEL_GAP - 1.0, reach))
+                    .collect()
+            };
+            let steps = 4;
+            let ramp = SNAP_ENGAGE + PANEL_GAP;
+            for i in 0..steps {
+                let (z0, z1) = (ramp * i as f64 / steps as f64, ramp * (i + 1) as f64 / steps as f64);
+                let reach = -PANEL_GAP + ramp * (i + 1) as f64 / steps as f64;
+                layers.push(Layer::prism(z0, z1, boolean(&rings, &nub(reach), &slots)));
+            }
+            layers.push(Layer::prism(ramp, nub_h, boolean(&rings, &nub(SNAP_ENGAGE), &slots)));
+            layers.push(Layer::prism(nub_h, t, boolean(&rings, &[], &slots)));
+        }
+        let mut mesh = build_mesh(&layers);
         let mut placed = mesh.clone();
-        placed.translate([0.0, 0.0, m.depth - p.back_panel_thickness]);
+        placed.translate([0.0, 0.0, panel_z]);
         assembly.push((placed, PANEL));
         mesh.rotate_z(angle);
         mesh.center_on_bed();
@@ -1532,6 +1843,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
 
     // ---------------- Turn buttons ----------------
     let button = turn_button_mesh();
+    if buttons {
     for q in &pegs {
         // turn the button towards the back panel
         let (dx, dy) = (q[0].abs() - ar, q[1].abs() - br);
@@ -1542,7 +1854,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         };
         let mut b = button.clone();
         b.rotate_z(dir[1].atan2(dir[0]).to_degrees());
-        b.translate([q[0], q[1], m.depth]);
+        b.translate([q[0], q[1], button_z]);
         assembly.push((b, HARDWARE));
     }
     let mut button_plate = Mesh::default();
@@ -1561,6 +1873,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         file: "turn_buttons.stl".into(),
         mesh: button_plate,
     });
+    }
 
     // ---------------- Hidden keys ----------------
     if p.joint == Joint::HiddenKey && !cuts.is_empty() {
@@ -1660,14 +1973,22 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     }
 
     // ---------------- Info ----------------
-    let (ow, oh, dp, bt) = (2.0 * ao, 2.0 * bo, m.depth, BUTTON_THICKNESS + 0.3 + PEG_HEAD_H);
+    let (ow, oh, dp, bt) = (2.0 * ao, 2.0 * bo, m.depth, PEG_TOTAL);
     info.insert(
         0,
-        tr!(
-            l,
-            format!("Outer size {ow:.1} x {oh:.1} mm, depth {dp:.1} mm (+{bt:.1} mm turn buttons)"),
-            format!("Aussenmass {ow:.1} x {oh:.1} mm, Tiefe {dp:.1} mm (+{bt:.1} mm Drehriegel)")
-        ),
+        if p.back_fix == BackFix::TurnButtons {
+            tr!(
+                l,
+                format!("Outer size {ow:.1} x {oh:.1} mm, depth {dp:.1} mm (+{bt:.1} mm turn buttons)"),
+                format!("Aussenmass {ow:.1} x {oh:.1} mm, Tiefe {dp:.1} mm (+{bt:.1} mm Drehriegel)")
+            )
+        } else {
+            tr!(
+                l,
+                format!("Outer size {ow:.1} x {oh:.1} mm, depth {dp:.1} mm (flat back)"),
+                format!("Aussenmass {ow:.1} x {oh:.1} mm, Tiefe {dp:.1} mm (flache Rückseite)")
+            )
+        },
     );
     let (ww, wh, rw, rh) = (2.0 * aw, 2.0 * bw, 2.0 * ar, 2.0 * br);
     info.insert(
@@ -1683,7 +2004,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         p,
         &m,
         &parts,
-        &pegs,
+        n_fasteners,
         n_pieces,
         bp_pieces,
         if p.joint == Joint::HiddenKey { cuts.len() } else { 0 },
@@ -1713,107 +2034,131 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     })
 }
 
+/// Places the back panel fasteners along the rebate sides. A fastener extends
+/// `reach` along the side from its centre in direction `dir` (both ways for
+/// dir = 0) and `short` the other way; `dirs` are the directions to try.
+/// In the back panel it extends `panel_reach` both ways and must keep clear of
+/// the panel cuts `panel_axis`. `ok` can veto a position.
 #[allow(clippy::too_many_arguments)]
-fn peg_positions(
+fn anchor_positions(
     m: &Dims,
     blocked_axis: &[Option<f64>; 4],
     blocked_circles: &[(P2, f64)],
     hangers: &[HangerFeature],
     foot_x: &[f64],
     foot_width: f64,
-    l: Language,
-    warnings: &mut Vec<String>,
-) -> Vec<P2> {
+    reach: f64,
+    short: f64,
+    dirs: &[f64],
+    panel_axis: &[Option<f64>; 4],
+    panel_reach: f64,
+    ok: &dyn Fn(&Anchor) -> bool,
+) -> (Vec<Anchor>, usize) {
     let oval = matches!(m.inner, Outline::Ellipse);
-    let d = PEG_OFFSET;
-    let mut res = Vec::new();
+    let span = |dir: f64| -> (f64, f64) {
+        if dir > 0.0 {
+            (-short, reach)
+        } else if dir < 0.0 {
+            (-reach, short)
+        } else {
+            (-reach, reach)
+        }
+    };
+    let mut res: Vec<Anchor> = Vec::new();
+    let mut missing = 0;
     for k in 0..4usize {
         let half = if k % 2 == 0 { m.br } else { m.ar };
-        let usable = if oval { half * 0.6 } else { half - 9.0 };
         let mut n = ((2.0 * half / 110.0).round() as usize).max(1);
         if blocked_axis[k].is_some() && n % 2 == 1 {
             n += 1;
         }
-        // keep-out zones along the side
+        // keep-out zones along the side (without the size of the fastener)
         let mut blocked: Vec<(f64, f64)> = Vec::new();
         if let Some(w) = blocked_axis[k] {
+            let w = w - BUTTON_R;
             blocked.push((-w, w));
         }
         if k == 1 {
             for h in hangers {
                 let c = h.center()[0];
-                let w = h.half_width() + BUTTON_R + 3.0;
+                let w = h.half_width() + 3.0;
                 blocked.push((c - w, c + w));
             }
         }
         if k == 3 {
             for &fx in foot_x {
-                let w = foot_width / 2.0 + BUTTON_R + 4.0;
+                let w = foot_width / 2.0 + 4.0;
                 blocked.push((fx - w, fx + w));
             }
         }
-        let (u, t) = cut_dirs(Cut::Axis(k));
-        let pos = |s: f64| -> P2 {
-            if oval {
-                let (a, b) = (m.ar, m.br);
-                let (x, y) = if k % 2 == 0 {
-                    let y = s * t[1];
-                    let x = u[0] * a * (1.0 - (y / b).powi(2)).max(0.0).sqrt();
-                    (x, y)
-                } else {
-                    let x = s * t[0];
-                    let y = u[1] * b * (1.0 - (x / a).powi(2)).max(0.0).sqrt();
-                    (x, y)
-                };
-                let nrm = [x / (a * a), y / (b * b)];
-                let len = (nrm[0] * nrm[0] + nrm[1] * nrm[1]).sqrt();
-                [x + d * nrm[0] / len, y + d * nrm[1] / len]
-            } else {
-                let base = if k % 2 == 0 { m.ar } else { m.br };
-                [u[0] * (base + d) + t[0] * s, u[1] * (base + d) + t[1] * s]
+        let anchor = |s: f64, dir: f64| -> Anchor {
+            let (peg, _) = side_point(m, k, s, PEG_OFFSET);
+            let (edge, n) = side_point(m, k, s, 0.0);
+            Anchor {
+                k,
+                s,
+                peg,
+                edge,
+                n,
+                t: [-n[1], n[0]],
+                dir,
             }
         };
-        let free = |s: f64| {
-            let q = pos(s);
-            s.abs() <= usable
-                && blocked.iter().all(|&(a, b)| s < a || s > b)
-                && blocked_circles
-                    .iter()
-                    .all(|(c, r)| (q[0] - c[0]).hypot(q[1] - c[1]) > *r)
+        let free = |a: &Anchor, res: &[Anchor]| {
+            let (lo, hi) = span(a.dir);
+            let (s0, s1) = (a.s + lo, a.s + hi);
+            let (p0, p1) = (a.s - panel_reach, a.s + panel_reach);
+            let inner_ok = if oval {
+                s0 + BUTTON_R >= -half * 0.6 && s1 - BUTTON_R <= half * 0.6
+            } else {
+                true
+            };
+            // peg positions covered by the fastener (for the round keep-out zones)
+            let (c0, c1) = (s0 + BUTTON_R, (s1 - BUTTON_R).max(s0 + BUTTON_R));
+            let samples: Vec<P2> = (0..=8)
+                .map(|i| side_point(m, k, c0 + (c1 - c0) * i as f64 / 8.0, PEG_OFFSET).0)
+                .collect();
+            s0.min(p0) >= -(half - 4.0)
+                && s1.max(p1) <= half - 4.0
+                && panel_axis[k].is_none_or(|w| p1 < -w || p0 > w)
+                && inner_ok
+                && blocked.iter().all(|&(b0, b1)| s1 < b0 || s0 > b1)
+                && blocked_circles.iter().all(|(c, r)| {
+                    samples.iter().all(|q| (q[0] - c[0]).hypot(q[1] - c[1]) > *r)
+                })
+                && res.iter().all(|r| {
+                    if r.k == k {
+                        let (rl, rh) = span(r.dir);
+                        let (rl, rh) = (rl.min(-panel_reach), rh.max(panel_reach));
+                        s1.max(p1) < r.s + rl || s0.min(p0) > r.s + rh
+                    } else {
+                        (r.peg[0] - a.peg[0]).hypot(r.peg[1] - a.peg[1]) > 2.0 * BUTTON_R
+                    }
+                })
+                && ok(a)
         };
         for i in 0..n {
             let s0 = (i as f64 + 0.5) / n as f64 * 2.0 * half - half;
             let mut found = None;
-            for step in 0..200 {
+            'search: for step in 0..200 {
                 let delta = (step / 2) as f64 * 2.0 * if step % 2 == 0 { 1.0 } else { -1.0 };
-                let s = s0 + delta;
-                if free(s) {
-                    found = Some(s);
-                    break;
+                for &dir in dirs {
+                    // prefer pointing away from the centre of the side
+                    let dir = if s0 < 0.0 { -dir } else { dir };
+                    let a = anchor(s0 + delta, dir);
+                    if free(&a, &res) {
+                        found = Some(a);
+                        break 'search;
+                    }
                 }
             }
             match found {
-                Some(s) => {
-                    let q = pos(s);
-                    if res
-                        .iter()
-                        .all(|r: &P2| (r[0] - q[0]).hypot(r[1] - q[1]) > 2.0 * BUTTON_R)
-                    {
-                        res.push(q);
-                    }
-                }
-                None => warnings.push(
-                    tr!(
-                        l,
-                        "A turn button could not be placed.",
-                        "Ein Drehriegel konnte nicht platziert werden."
-                    )
-                    .into(),
-                ),
+                Some(a) => res.push(a),
+                None => missing += 1,
             }
         }
     }
-    res
+    (res, missing)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1821,7 +2166,7 @@ fn instructions(
     p: &Params,
     m: &Dims,
     parts: &[Part],
-    pegs: &[P2],
+    n_fasteners: usize,
     frame_pieces: usize,
     bp_pieces: usize,
     n_keys: usize,
@@ -1873,13 +2218,27 @@ fn instructions(
          \x20 * All parts are already oriented for printing – no supports needed.\n\
          \x20 * The frame lies face down on the bed (smooth front).\n\
          \x20 * Recommended: PLA/PETG, 0.2 mm layer height, 3 perimeters, 15–20 % infill.\n\
-         \x20 * Turn buttons and pegs: at least 3 perimeters, 100 % infill for the pegs.\n",
+",
         "\nDRUCKEN\n\
          \x20 * Alle Teile sind bereits in Druckrichtung ausgerichtet – keine Stützen nötig.\n\
          \x20 * Der Rahmen liegt mit der Sichtseite auf dem Bett (glatte Front).\n\
          \x20 * Empfehlung: PLA/PETG, 0.2 mm Schichthöhe, 3 Perimeter, 15–20 % Infill.\n\
-         \x20 * Drehriegel und Zapfen: mindestens 3 Perimeter, 100 % Infill für die Zapfen.\n"
+"
     );
+    s += match p.back_fix {
+        BackFix::SnapTabs => tr!(
+            l,
+            "  * Back panel: print it with the side that has the small nubs on the bed \
+             (as exported); 3 perimeters make the spring tabs durable. PETG is more forgiving than PLA.\n",
+            "  * Rückwand: mit der Seite der kleinen Rastnasen auf dem Bett drucken (wie exportiert); \
+             3 Perimeter machen die Federlaschen haltbar. PETG ist nachsichtiger als PLA.\n"
+        ),
+        _ => tr!(
+            l,
+            "  * Turn buttons and pegs: at least 3 perimeters, 100 % infill for the pegs.\n",
+            "  * Drehriegel und Zapfen: mindestens 3 Perimeter, 100 % Infill für die Zapfen.\n"
+        ),
+    };
     if frame_pieces > 1 || bp_pieces > 1 {
         let t = p.tolerance;
         s += &tr!(
@@ -1991,29 +2350,67 @@ fn instructions(
     if bp_pieces > 1 {
         s += &tr!(
             l,
-            format!("  {n}. Join the back panel pieces with their dovetails and lay them on the picture.\n"),
-            format!("  {n}. Rückwandteile über die Schwalbenschwänze verbinden und auf das Bild legen.\n")
+            format!("  {n}. Join the back panel pieces with their dovetails.\n"),
+            format!("  {n}. Rückwandteile über die Schwalbenschwänze verbinden.\n")
         );
-    } else {
-        s += &tr!(
-            l,
-            format!("  {n}. Lay the back panel on the picture (flush with the back of the frame).\n"),
-            format!("  {n}. Rückwand auf das Bild legen (bündig mit der Rahmenrückseite).\n")
-        );
+        n += 1;
     }
-    n += 1;
-    let np = pegs.len();
-    s += &tr!(
-        l,
-        format!(
-            "  {n}. Press the {np} turn buttons onto the slotted pegs until they snap in,\n\
-             \x20    then turn them over the back panel. Turn them back to open.\n"
-        ),
-        format!(
-            "  {n}. Die {np} Drehriegel mit dem Loch auf die geschlitzten Zapfen drücken, bis sie\n\
-             \x20    einrasten, und über die Rückwand drehen. Zum Öffnen einfach zurückdrehen.\n"
-        )
-    );
+    let nf = n_fasteners;
+    match p.back_fix {
+        BackFix::TurnButtons | BackFix::RecessedButtons => {
+            let lay = if p.back_fix == BackFix::TurnButtons {
+                tr!(
+                    l,
+                    "Lay the back panel on the picture (flush with the back of the frame).",
+                    "Rückwand auf das Bild legen (bündig mit der Rahmenrückseite)."
+                )
+            } else {
+                tr!(
+                    l,
+                    "Lay the back panel on the picture (level with the floor of the button pockets).",
+                    "Rückwand auf das Bild legen (auf Höhe des Bodens der Riegeltaschen)."
+                )
+            };
+            s += &format!("  {n}. {lay}\n");
+            n += 1;
+            s += &tr!(
+                l,
+                format!(
+                    "  {n}. Press the {nf} turn buttons onto the slotted pegs until they snap in,\n\
+                     \x20    then turn them over the back panel. Turn them back to open.\n"
+                ),
+                format!(
+                    "  {n}. Die {nf} Drehriegel mit dem Loch auf die geschlitzten Zapfen drücken, bis sie\n\
+                     \x20    einrasten, und über die Rückwand drehen. Zum Öffnen einfach zurückdrehen.\n"
+                )
+            );
+            if p.back_fix == BackFix::RecessedButtons {
+                s += tr!(
+                    l,
+                    "     The buttons lie in pockets – nothing protrudes from the back.\n",
+                    "     Die Riegel liegen in Taschen – auf der Rückseite steht nichts vor.\n"
+                );
+            }
+        }
+        BackFix::SnapTabs => {
+            s += &tr!(
+                l,
+                format!(
+                    "  {n}. Press the back panel (slots facing you) into the rebate until all {nf} snap\n\
+                     \x20    tabs click into their pockets. The back stays completely flat.\n\
+                     \x20    To open: push a tab inwards through its slot (fingernail) and lift that\n\
+                     \x20    side of the panel, then release the remaining tabs the same way.\n"
+                ),
+                format!(
+                    "  {n}. Rückwand (Schlitze zu dir) in den Falz drücken, bis alle {nf} Rastlaschen\n\
+                     \x20    in ihren Taschen einrasten. Die Rückseite bleibt komplett flach.\n\
+                     \x20    Zum Öffnen: eine Lasche mit dem Fingernagel durch den Schlitz nach innen\n\
+                     \x20    drücken und die Rückwand an dieser Seite anheben, dann die übrigen Laschen\n\
+                     \x20    ebenso lösen.\n"
+                )
+            );
+        }
+    }
     n += 1;
     if !hangers.is_empty() {
         let txt = match hangers[0] {
@@ -2119,14 +2516,20 @@ mod tests {
             for profile in Profile::ALL {
                 for hanger in Hanger::ALL {
                     for stand in Stand::ALL {
-                        let p = Params {
-                            shape,
-                            profile,
-                            hanger,
-                            stand,
-                            ..Params::default()
-                        };
-                        check(&p);
+                        for back_fix in BackFix::ALL {
+                            let p = Params {
+                                shape,
+                                profile,
+                                hanger,
+                                stand,
+                                back_fix,
+                                ..Params::default()
+                            };
+                            let d = check(&p);
+                            if !d.warnings.is_empty() {
+                                println!("WARN {shape:?} {profile:?} {hanger:?} {stand:?} {back_fix:?}: {:?}", d.warnings);
+                            }
+                        }
                     }
                 }
             }
@@ -2170,6 +2573,33 @@ mod tests {
                         let d = check(&p);
                         assert!(frame_pieces(&d) >= 2, "{shape:?}");
                         assert!(d.parts.iter().any(|x| x.file == file), "{joint:?} {shape:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn back_fixings() {
+        for (w, h) in [(100.0, 150.0), (60.0, 80.0), (210.0, 297.0)] {
+            for shape in FrameShape::ALL {
+                for joint in Joint::ALL {
+                    for back_fix in BackFix::ALL {
+                        let p = Params {
+                            picture_width: w,
+                            picture_height: h,
+                            shape,
+                            joint,
+                            back_fix,
+                            always_split: true,
+                            ..Params::default()
+                        };
+                        let d = check(&p);
+                        let buttons = d.parts.iter().any(|x| x.file == "turn_buttons.stl");
+                        assert_eq!(buttons, back_fix != BackFix::SnapTabs);
+                        if !d.warnings.is_empty() {
+                            println!("WARN {w}x{h} {shape:?} {joint:?} {back_fix:?}: {:?}", d.warnings);
+                        }
                     }
                 }
             }

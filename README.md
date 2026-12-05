@@ -9,6 +9,11 @@ The frame assembles **without tools and without glue**.
 - **Frame shape**: rectangular, rounded corners, octagonal, oval
 - **Front edge profile**: flat, 45° chamfer or rounded; optional chamfer on the window edge
 - Adjustable **frame width**, picture overlap, front wall, and glass, picture and back panel thickness
+- Selectable **back panel fixing**:
+  - *Turn buttons (on top)*: snap onto pegs on the back, protrude 4.4 mm
+  - *Turn buttons (recessed)*: the buttons sit in pockets, nothing protrudes (frame 4.4 mm deeper)
+  - *Snap tabs*: spring tabs in the back panel click into pockets in the rebate wall –
+    completely flush, no extra parts, no extra depth
 - **Hanger**: integrated keyhole or integrated sawtooth hanger, recessed into the top rail
 - **Stand**: clip-on feet with adjustable tilt
 - **Joint type** for split frames:
@@ -32,8 +37,9 @@ The frame assembles **without tools and without glue**.
 | Frame pieces (dovetail) | dovetail joints pushed together vertically; glass and back panel also keep the pieces aligned |
 | Frame pieces (mitre, dowels) | 45° mitres; printed dowel pins sit in holes perpendicular to the mitre faces; the holes have a teardrop profile (45° roof) so they print without supports |
 | Frame pieces (mitre, key) | 45° mitres; a printed bow-tie key is pressed into a recess spanning the joint on the back and locks both pieces; the recess does not reach the front |
-| Back panel | sits flush in the rebate |
-| Turn buttons | pressed onto slotted snap pegs on the back of the frame; they click into place and turn over the back panel |
+| Back panel | sits flush in the rebate (recessed turn buttons: level with the pocket floor) |
+| Turn buttons | pressed onto slotted snap pegs on the back of the frame (or in pockets); they click into place and turn over the back panel |
+| Snap tabs | a slot behind each panel edge forms a spring beam with a nub (45° lead-in on the picture side); press the panel in, release by pushing the beam inwards through the slot |
 | Hanger | keyhole or sawtooth slot built into the frame, with a pocket for the nail head |
 | Stand | a foot with an angled slot is pushed onto the bottom rail |
 
@@ -68,7 +74,7 @@ picture-frame-generator export --language german          # German messages and 
 |---|---|
 | `frame.stl` or `frame_piece_N.stl` | frame (split if necessary) |
 | `back_panel.stl` or `back_panel_piece_N.stl` | back panel |
-| `turn_buttons.stl` | all turn buttons on one plate |
+| `turn_buttons.stl` | all turn buttons on one plate (not with snap tabs) |
 | `hidden_keys.stl` | bow-tie keys (key joint only) |
 | `dowel_pins.stl` | dowel pins (dowel joint only) |
 | `stand_feet.stl` | stand feet (if selected) |

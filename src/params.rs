@@ -124,6 +124,49 @@ impl Stand {
     }
 }
 
+/// How the back panel is held in the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum BackFix {
+    /// Turn buttons on slotted pegs on the back of the frame (protrude 4.4 mm)
+    TurnButtons,
+    /// Turn buttons sunk into pockets, flush with the back (deeper frame)
+    RecessedButtons,
+    /// Spring tabs in the back panel snap into pockets in the rebate (flush, no extra parts)
+    SnapTabs,
+}
+
+impl BackFix {
+    pub const ALL: [BackFix; 3] = [BackFix::TurnButtons, BackFix::RecessedButtons, BackFix::SnapTabs];
+    pub fn name(self, l: Language) -> &'static str {
+        match self {
+            BackFix::TurnButtons => tr!(l, "Turn buttons (on top)", "Drehriegel (aufgesetzt)"),
+            BackFix::RecessedButtons => tr!(l, "Turn buttons (recessed, flush)", "Drehriegel (versenkt, bündig)"),
+            BackFix::SnapTabs => tr!(l, "Snap tabs (flush, no extra parts)", "Rastlaschen (bündig, ohne Zusatzteile)"),
+        }
+    }
+    pub fn hint(self, l: Language) -> &'static str {
+        match self {
+            BackFix::TurnButtons => tr!(
+                l,
+                "Turn buttons snap onto pegs on the back of the frame and protrude 4.4 mm",
+                "Drehriegel werden auf Zapfen an der Rahmenrückseite gesteckt und stehen 4.4 mm vor"
+            ),
+            BackFix::RecessedButtons => tr!(
+                l,
+                "The turn buttons sit in pockets – nothing protrudes, the frame gets 4.4 mm deeper",
+                "Die Drehriegel liegen in Taschen – nichts steht vor, der Rahmen wird 4.4 mm tiefer"
+            ),
+            BackFix::SnapTabs => tr!(
+                l,
+                "Flexible tabs in the back panel snap into pockets in the rebate – completely flush, \
+                 no extra parts. Release by pressing the tabs inwards through the slot.",
+                "Federnde Laschen in der Rückwand rasten in Taschen im Falz ein – komplett bündig, \
+                 keine Zusatzteile. Lösen durch Eindrücken der Laschen durch den Schlitz."
+            ),
+        }
+    }
+}
+
 /// How frame pieces are joined when the frame is split.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Joint {
@@ -180,6 +223,8 @@ pub struct Params {
 
     // Back panel
     pub back_panel_thickness: f64,
+    /// How the back panel is held
+    pub back_fix: BackFix,
 
     // Hanging / stand
     pub hanger: Hanger,
@@ -220,6 +265,7 @@ impl Default for Params {
             inner_chamfer: 1.0,
             back_panel_thickness: 2.4,
             hanger: Hanger::Keyhole,
+            back_fix: BackFix::TurnButtons,
             stand: Stand::None,
             tilt: 15.0,
             bed_x: 220.0,

@@ -177,6 +177,18 @@ impl App {
             mm(ui, tr!(l, "Front wall", "Vorderwand"), &mut p.front_wall, 1.2..=10.0, tr!(l, "Material thickness in front of the glass/picture", "Materialstärke vor dem Glas/Bild"));
             mm(ui, tr!(l, "Inner chamfer", "Innenfase"), &mut p.inner_chamfer, 0.0..=5.0, tr!(l, "45° chamfer on the window edge, 0 = none", "45°-Fase an der Fensterkante, 0 = keine"));
             mm(ui, tr!(l, "Back panel", "Rückwand"), &mut p.back_panel_thickness, 1.2..=6.0, tr!(l, "Thickness of the printed back panel", "Dicke der gedruckten Rückwand"));
+            ui.label(tr!(l, "Back panel fixing", "Rückwandbefestigung"));
+            egui::ComboBox::from_id_salt("back_fix")
+                .selected_text(p.back_fix.name(l))
+                .show_ui(ui, |ui| {
+                    for f in BackFix::ALL {
+                        ui.selectable_value(&mut p.back_fix, f, f.name(l))
+                            .on_hover_text(f.hint(l));
+                    }
+                })
+                .response
+                .on_hover_text(p.back_fix.hint(l));
+            ui.end_row();
         });
 
         ui.add_space(8.0);
