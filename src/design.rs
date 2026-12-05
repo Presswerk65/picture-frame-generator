@@ -3,12 +3,16 @@
 //! Coordinates: x to the right (rear view), y up, z = print direction.
 //! The frame is printed face down (z = 0 is the front), the back panel sits
 //! flush in the rebate and is held by turn buttons that snap onto slotted pegs.
+//!
+//! If the frame is split, the pieces are joined either by dovetails at the
+//! centre of the sides or by 45° mitres with hidden bow-tie keys that are
+//! pressed into recesses on the back.
 
-use crate::extrude::{build_mesh, Layer, P2};
+use crate::extrude::{build_mesh, point_in_rings, Layer, P2};
 use crate::mesh::Mesh;
 use crate::params::*;
 use crate::tr;
-use std::f64::consts::{FRAC_PI_2, PI, TAU};
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI, TAU};
 
 // ---------------------------------------------------------------------------
 // Fixed design dimensions
@@ -43,6 +47,11 @@ const ST_OPENING_H: f64 = 11.0;
 const ST_TOOTH_H: f64 = 2.0;
 const ST_HEAD_ROOM: f64 = 3.5;
 
+/// Hidden keys
+const KEY_MAX_DEPTH: f64 = 5.0;
+const KEY_FRONT_SKIN: f64 = 1.6;
+const KEY_CHAMFER: f64 = 0.3;
+
 const WALL: f64 = 1.2;
 const BED_MARGIN: f64 = 4.0;
 
@@ -76,10 +85,21 @@ enum Outline {
 }
 
 /// Quarter contour from (a+off, 0) to (0, b+off), counter-clockwise.
-/// The number of points does not depend on `off` (needed for slopes).
-fn quarter(o: Outline, a: f64, b: f64, off: f64) -> Vec<P2> {
+///
+/// The number of points does not depend on `off` (needed for slopes), and
+/// the point with index `mitre` always lies on the 45° line x − y = a − b
+/// through the corner, where mitre cuts are made.
+struct Quarter {
+    pts: Vec<P2>,
+    mitre: usize,
+}
+
+fn quarter(o: Outline, a: f64, b: f64, off: f64) -> Quarter {
     match o {
-        Outline::Rect => vec![[a + off, 0.0], [a + off, b + off], [0.0, b + off]],
+        Outline::Rect => Quarter {
+            pts: vec![[a + off, 0.0], [a + off, b + off], [0.0, b + off]],
+            mitre: 1,
+        },
         Outline::Rounded(r) => {
             let rr = (r + off).max(0.4);
             let (cx, cy) = (a - r, b - r);
@@ -90,25 +110,42 @@ fn quarter(o: Outline, a: f64, b: f64, off: f64) -> Vec<P2> {
                 v.push([cx + rr * t.cos(), cy + rr * t.sin()]);
             }
             v.push([0.0, b + off]);
-            v
+            Quarter {
+                pts: v,
+                mitre: 1 + n / 2,
+            }
         }
         Outline::Octagon(c) => {
             let k = off * (2f64.sqrt() - 1.0);
-            vec![
-                [a + off, 0.0],
-                [a + off, b - c + k],
-                [a - c + k, b + off],
-                [0.0, b + off],
-            ]
+            let p1 = [a + off, b - c + k];
+            let p2 = [a - c + k, b + off];
+            Quarter {
+                pts: vec![
+                    [a + off, 0.0],
+                    p1,
+                    [(p1[0] + p2[0]) / 2.0, (p1[1] + p2[1]) / 2.0],
+                    p2,
+                    [0.0, b + off],
+                ],
+                mitre: 2,
+            }
         }
         Outline::Ellipse => {
-            let n = 24;
-            (0..=n)
-                .map(|i| {
-                    let t = FRAC_PI_2 * i as f64 / n as f64;
-                    [(a + off) * t.cos(), (b + off) * t.sin()]
-                })
-                .collect()
+            let (ea, eb) = (a + off, b + off);
+            let r = (ea * ea + eb * eb).sqrt();
+            let phi = eb.atan2(ea);
+            let tm = (((a - b) / r).clamp(-1.0, 1.0).acos() - phi).clamp(0.05, FRAC_PI_2 - 0.05);
+            let n = 12;
+            let mut v = Vec::new();
+            for i in 0..n {
+                let t = tm * i as f64 / n as f64;
+                v.push([ea * t.cos(), eb * t.sin()]);
+            }
+            for i in 0..=n {
+                let t = tm + (FRAC_PI_2 - tm) * i as f64 / n as f64;
+                v.push([ea * t.cos(), eb * t.sin()]);
+            }
+            Quarter { pts: v, mitre: n }
         }
     }
 }
@@ -123,20 +160,27 @@ fn quarter_k(q: &[P2], k: usize) -> Vec<P2> {
     }
 }
 
-fn chain(q: &[P2], k0: usize, k1: usize) -> Vec<P2> {
-    let mut v: Vec<P2> = Vec::new();
-    for k in k0..k1 {
-        let part = quarter_k(q, k);
-        let skip = if v.is_empty() { 0 } else { 1 };
-        v.extend_from_slice(&part[skip..]);
+fn full_ring(q: &Quarter) -> Vec<P2> {
+    let mut v = Vec::new();
+    for k in 0..4 {
+        let part = quarter_k(&q.pts, k);
+        v.extend_from_slice(&part[..part.len() - 1]);
     }
     v
 }
 
-fn full_ring(q: &[P2]) -> Vec<P2> {
-    let mut v = chain(q, 0, 4);
-    v.pop(); // end point = start point
-    v
+fn circle(c: P2, r: f64, n: usize) -> Vec<P2> {
+    (0..n)
+        .map(|i| {
+            let t = TAU * i as f64 / n as f64;
+            [c[0] + r * t.cos(), c[1] + r * t.sin()]
+        })
+        .collect()
+}
+
+fn rev(mut r: Vec<P2>) -> Vec<P2> {
+    r.reverse();
+    r
 }
 
 fn y_at_x(q: &[P2], x: f64) -> f64 {
@@ -162,26 +206,75 @@ fn y_at_x(q: &[P2], x: f64) -> f64 {
     }
 }
 
-fn circle(c: P2, r: f64, n: usize) -> Vec<P2> {
-    (0..n)
-        .map(|i| {
-            let t = TAU * i as f64 / n as f64;
-            [c[0] + r * t.cos(), c[1] + r * t.sin()]
-        })
-        .collect()
-}
-
-fn rev(mut r: Vec<P2>) -> Vec<P2> {
-    r.reverse();
-    r
-}
-
 // ---------------------------------------------------------------------------
-// Dovetail joints and splitting
+// Cuts and joints
 // ---------------------------------------------------------------------------
 
+/// Position of a cut: on axis k (centre of a side) or at the corner in quarter k.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cut {
+    Axis(usize),
+    Mitre(usize),
+}
+
+impl Cut {
+    fn order(self) -> f64 {
+        match self {
+            Cut::Axis(k) => k as f64,
+            Cut::Mitre(k) => k as f64 + 0.5,
+        }
+    }
+}
+
+/// Index of the cut point in the full ring of a quarter outline.
+fn ring_index(q: &Quarter, c: Cut) -> usize {
+    let l = q.pts.len() - 1;
+    match c {
+        Cut::Axis(k) => k * l,
+        Cut::Mitre(k) => k * l + if k % 2 == 0 { q.mitre } else { l - q.mitre },
+    }
+}
+
+fn ring_point(q: &Quarter, c: Cut) -> P2 {
+    full_ring(q)[ring_index(q, c) % (4 * (q.pts.len() - 1))]
+}
+
+/// Points of the ring from cut `a` to cut `b` (counter-clockwise, inclusive).
+fn ring_arc(q: &Quarter, a: Cut, b: Cut) -> Vec<P2> {
+    let ring = full_ring(q);
+    let n = ring.len();
+    let i0 = ring_index(q, a) % n;
+    let mut i1 = ring_index(q, b) % n;
+    if i1 <= i0 {
+        i1 += n;
+    }
+    (i0..=i1).map(|i| ring[i % n]).collect()
+}
+
+fn cut_dirs(c: Cut) -> (P2, P2) {
+    let u = match c {
+        Cut::Axis(k) => match k % 4 {
+            0 => [1.0, 0.0],
+            1 => [0.0, 1.0],
+            2 => [-1.0, 0.0],
+            _ => [0.0, -1.0],
+        },
+        Cut::Mitre(k) => {
+            let sx = if k % 4 == 0 || k % 4 == 3 { 1.0 } else { -1.0 };
+            let sy = if k % 4 < 2 { 1.0 } else { -1.0 };
+            [sx * FRAC_1_SQRT_2, sy * FRAC_1_SQRT_2]
+        }
+    };
+    (u, [-u[1], u[0]])
+}
+
+/// Geometry of a joint on a cut line. `u` points outwards along the cut,
+/// `t` towards the piece that starts at this cut (counter-clockwise).
 #[derive(Clone, Copy, Debug)]
-struct Dovetail {
+struct JointGeo {
+    o: P2,
+    u: P2,
+    t: P2,
     s_c: f64,
     neck: f64,
     head: f64,
@@ -189,105 +282,91 @@ struct Dovetail {
     clearance: f64,
 }
 
-fn axis(k: usize) -> (P2, P2) {
-    match k % 4 {
-        0 => ([1.0, 0.0], [0.0, 1.0]),
-        1 => ([0.0, 1.0], [-1.0, 0.0]),
-        2 => ([-1.0, 0.0], [0.0, -1.0]),
-        _ => ([0.0, -1.0], [1.0, 0.0]),
+impl JointGeo {
+    fn p(&self, s: f64, d: f64) -> P2 {
+        [
+            self.o[0] + s * self.u[0] + d * self.t[0],
+            self.o[1] + s * self.u[1] + d * self.t[1],
+        ]
+    }
+    fn center(&self) -> P2 {
+        self.p(self.s_c, 0.0)
+    }
+    /// Dovetail tab of the piece ending at the cut (outside → inside).
+    fn tab(&self) -> Vec<P2> {
+        vec![
+            self.p(self.s_c + self.neck / 2.0, 0.0),
+            self.p(self.s_c + self.head / 2.0, self.length),
+            self.p(self.s_c - self.head / 2.0, self.length),
+            self.p(self.s_c - self.neck / 2.0, 0.0),
+        ]
+    }
+    /// Socket of the piece starting at the cut (inside → outside).
+    fn socket_start(&self) -> Vec<P2> {
+        let c = self.clearance;
+        vec![
+            self.p(self.s_c - self.neck / 2.0 - c, 0.0),
+            self.p(self.s_c - self.head / 2.0 - c, self.length + c),
+            self.p(self.s_c + self.head / 2.0 + c, self.length + c),
+            self.p(self.s_c + self.neck / 2.0 + c, 0.0),
+        ]
+    }
+    /// Key socket of the piece ending at the cut (outside → inside).
+    fn socket_end(&self) -> Vec<P2> {
+        let c = self.clearance;
+        vec![
+            self.p(self.s_c + self.neck / 2.0 + c, 0.0),
+            self.p(self.s_c + self.head / 2.0 + c, -self.length - c),
+            self.p(self.s_c - self.head / 2.0 - c, -self.length - c),
+            self.p(self.s_c - self.neck / 2.0 - c, 0.0),
+        ]
     }
 }
 
-fn dovetail_points(k: usize, d: &Dovetail, tab: bool) -> Vec<P2> {
-    let (u, t) = axis(k);
-    let p = |s: f64, q: f64| [s * u[0] + q * t[0], s * u[1] + q * t[1]];
-    if tab {
-        // from outside to inside
-        vec![
-            p(d.s_c + d.neck / 2.0, 0.0),
-            p(d.s_c + d.head / 2.0, d.length),
-            p(d.s_c - d.head / 2.0, d.length),
-            p(d.s_c - d.neck / 2.0, 0.0),
-        ]
-    } else {
-        // socket, from inside to outside
-        let c = d.clearance;
-        vec![
-            p(d.s_c - d.neck / 2.0 - c, 0.0),
-            p(d.s_c - d.head / 2.0 - c, d.length + c),
-            p(d.s_c + d.head / 2.0 + c, d.length + c),
-            p(d.s_c + d.neck / 2.0 + c, 0.0),
-        ]
-    }
+/// How the cut edges of a piece are shaped in a given layer.
+#[derive(Clone, Copy, PartialEq)]
+enum Edge {
+    Plain,
+    Dovetail,
+    KeySocket,
 }
 
-/// Contours of a piece covering quarters k0..k1.
+/// Contours of piece `i` of a ring (outer/inner quarters) split at `cuts`.
 fn piece_rings(
-    outer: &[P2],
-    inner: Option<&[P2]>,
-    k0: usize,
-    k1: usize,
-    dovetails: &[Dovetail; 4],
+    outer: &Quarter,
+    inner: Option<&Quarter>,
+    cuts: &[Cut],
+    joints: &[JointGeo],
+    i: usize,
+    edge: Edge,
 ) -> Vec<Vec<P2>> {
-    if k1 - k0 == 4 {
+    if cuts.is_empty() {
         let mut rs = vec![full_ring(outer)];
-        if let Some(i) = inner {
-            rs.push(rev(full_ring(i)));
+        if let Some(q) = inner {
+            rs.push(rev(full_ring(q)));
         }
         return rs;
     }
-    let mut ring = chain(outer, k0, k1);
-    ring.extend(dovetail_points(k1, &dovetails[k1 % 4], true));
+    let n = cuts.len();
+    let (a, b) = (cuts[i], cuts[(i + 1) % n]);
+    let (ja, jb) = (&joints[i], &joints[(i + 1) % n]);
+    let mut ring = ring_arc(outer, a, b);
+    match edge {
+        Edge::Plain => {}
+        Edge::Dovetail => ring.extend(jb.tab()),
+        Edge::KeySocket => ring.extend(jb.socket_end()),
+    }
     match inner {
-        Some(i) => ring.extend(rev(chain(i, k0, k1))),
+        Some(q) => ring.extend(rev(ring_arc(q, a, b))),
         None => ring.push([0.0, 0.0]),
     }
-    ring.extend(dovetail_points(k0, &dovetails[k0 % 4], false));
+    if edge != Edge::Plain {
+        ring.extend(ja.socket_start());
+    }
     vec![ring]
 }
 
-fn piece_contains(k0: usize, k1: usize, p: P2) -> bool {
-    let mut a = p[1].atan2(p[0]);
-    if a < 0.0 {
-        a += TAU;
-    }
-    let q = ((a / FRAC_PI_2).floor() as usize).min(3);
-    (q + 4 - k0 % 4) % 4 < k1 - k0
-}
-
-fn piece_name(k0: usize, k1: usize, l: Language) -> &'static str {
-    // x points right in the rear view => left when seen from the front
-    match (k0 % 4, k1 - k0) {
-        (_, 4) => "",
-        (3, 2) => tr!(l, "left (front view)", "links (von vorne)"),
-        (1, 2) => tr!(l, "right (front view)", "rechts (von vorne)"),
-        (0, 2) => tr!(l, "top", "oben"),
-        (2, 2) => tr!(l, "bottom", "unten"),
-        (0, 1) => tr!(l, "top left (front view)", "oben links (von vorne)"),
-        (1, 1) => tr!(l, "top right (front view)", "oben rechts (von vorne)"),
-        (2, 1) => tr!(l, "bottom right (front view)", "unten rechts (von vorne)"),
-        _ => tr!(l, "bottom left (front view)", "unten links (von vorne)"),
-    }
-}
-
-const SPLITS: [&[(usize, usize)]; 4] = [
-    &[(0, 4)],
-    &[(3, 5), (1, 3)],
-    &[(0, 2), (2, 4)],
-    &[(0, 1), (1, 2), (2, 3), (3, 4)],
-];
-
-fn cut_axes(pieces: &[(usize, usize)]) -> [bool; 4] {
-    let mut s = [false; 4];
-    if pieces.len() > 1 {
-        for &(k0, _) in pieces {
-            s[k0 % 4] = true;
-        }
-    }
-    s
-}
-
-fn bbox2(rings: &[Vec<P2>]) -> (f64, f64) {
+fn bbox2(rings: &[Vec<P2>]) -> ([f64; 2], [f64; 2]) {
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
     for r in rings {
@@ -298,12 +377,105 @@ fn bbox2(rings: &[Vec<P2>]) -> (f64, f64) {
             }
         }
     }
-    (hi[0] - lo[0], hi[1] - lo[1])
+    (lo, hi)
 }
 
-fn fits(p: &Params, w: f64, h: f64) -> bool {
+/// Rotation (degrees) at which the contours fit on the print bed, if any.
+/// Axis-aligned placements are preferred, diagonal ones are tried as well.
+fn fit_angle(p: &Params, rings: &[Vec<P2>]) -> Option<f64> {
     let (bx, by) = (p.bed_x - BED_MARGIN, p.bed_y - BED_MARGIN);
-    (w <= bx && h <= by) || (w <= by && h <= bx)
+    let mut angles = vec![0.0, 90.0];
+    angles.extend((1..60).map(|i| i as f64 * 3.0).filter(|a| *a != 90.0));
+    angles.into_iter().find(|&deg| {
+        let (sa, ca) = (deg as f64).to_radians().sin_cos();
+        let rot: Vec<Vec<P2>> = rings
+            .iter()
+            .map(|r| r.iter().map(|q| [q[0] * ca - q[1] * sa, q[0] * sa + q[1] * ca]).collect())
+            .collect();
+        let (lo, hi) = bbox2(&rot);
+        hi[0] - lo[0] <= bx && hi[1] - lo[1] <= by
+    })
+}
+
+fn fits(p: &Params, rings: &[Vec<P2>]) -> bool {
+    fit_angle(p, rings).is_some()
+}
+
+fn contains(rings: &[Vec<P2>], p: P2) -> bool {
+    let refs: Vec<&Vec<P2>> = rings.iter().collect();
+    point_in_rings(&refs, p)
+}
+
+/// Position name of a piece, as seen from the front (x is mirrored).
+fn piece_position(rings: &[Vec<P2>], ao: f64, bo: f64, l: Language) -> &'static str {
+    let r = &rings[0];
+    let (mut a, mut cx, mut cy) = (0.0, 0.0, 0.0);
+    for i in 0..r.len() {
+        let (p0, p1) = (r[i], r[(i + 1) % r.len()]);
+        let cr = p0[0] * p1[1] - p1[0] * p0[1];
+        a += cr;
+        cx += (p0[0] + p1[0]) * cr;
+        cy += (p0[1] + p1[1]) * cr;
+    }
+    let c = [cx / (3.0 * a), cy / (3.0 * a)];
+    let h = if c[0] > ao * 0.25 {
+        1
+    } else if c[0] < -ao * 0.25 {
+        -1
+    } else {
+        0
+    };
+    let v = if c[1] > bo * 0.25 {
+        1
+    } else if c[1] < -bo * 0.25 {
+        -1
+    } else {
+        0
+    };
+    match (v, h) {
+        (1, 0) => tr!(l, "top", "oben"),
+        (-1, 0) => tr!(l, "bottom", "unten"),
+        (0, 1) => tr!(l, "left (front view)", "links (von vorne)"),
+        (0, -1) => tr!(l, "right (front view)", "rechts (von vorne)"),
+        (1, 1) => tr!(l, "top left (front view)", "oben links (von vorne)"),
+        (1, -1) => tr!(l, "top right (front view)", "oben rechts (von vorne)"),
+        (-1, 1) => tr!(l, "bottom left (front view)", "unten links (von vorne)"),
+        (-1, -1) => tr!(l, "bottom right (front view)", "unten rechts (von vorne)"),
+        _ => "",
+    }
+}
+
+fn split_candidates(joint: Joint) -> Vec<Vec<Cut>> {
+    use Cut::*;
+    let mut v: Vec<Vec<Cut>> = match joint {
+        Joint::Dovetail => vec![
+            vec![],
+            vec![Axis(1), Axis(3)],
+            vec![Axis(0), Axis(2)],
+            vec![Axis(0), Axis(1), Axis(2), Axis(3)],
+        ],
+        Joint::HiddenKey => {
+            let m = vec![Mitre(0), Mitre(1), Mitre(2), Mitre(3)];
+            let with = |extra: &[Cut]| {
+                let mut x = m.clone();
+                x.extend_from_slice(extra);
+                x
+            };
+            vec![
+                vec![],
+                vec![Mitre(0), Mitre(2)],
+                vec![Mitre(1), Mitre(3)],
+                m.clone(),
+                with(&[Axis(1), Axis(3)]),
+                with(&[Axis(0), Axis(2)]),
+                with(&[Axis(0), Axis(1), Axis(2), Axis(3)]),
+            ]
+        }
+    };
+    for c in &mut v {
+        c.sort_by(|a, b| a.order().partial_cmp(&b.order()).unwrap());
+    }
+    v
 }
 
 // ---------------------------------------------------------------------------
@@ -467,6 +639,23 @@ fn turn_button_mesh() -> Mesh {
     ])
 }
 
+/// Bow-tie key (double dovetail) with a small chamfer at the bottom edge.
+fn key_mesh(j: &JointGeo, thickness: f64) -> Mesh {
+    let shape = |inset: f64| -> Vec<P2> {
+        let (n, h, l) = (j.neck / 2.0 - inset, j.head / 2.0 - inset, j.length - inset);
+        vec![[h, -l], [n, 0.0], [h, l], [-h, l], [-n, 0.0], [-h, -l]]
+    };
+    build_mesh(&[
+        Layer {
+            z0: 0.0,
+            z1: KEY_CHAMFER,
+            rings0: vec![shape(KEY_CHAMFER)],
+            rings1: vec![shape(0.0)],
+        },
+        Layer::prism(KEY_CHAMFER, thickness, vec![shape(0.0)]),
+    ])
+}
+
 /// Side profile of a clip-on foot (u = backwards, v = up).
 fn foot_profile(frame_depth: f64, tilt_deg: f64, frame_height: f64) -> Vec<Vec<P2>> {
     use geo::{BooleanOps, Coord, LineString, MultiPolygon, Polygon};
@@ -572,6 +761,12 @@ impl Dims {
         }
         p[0].1
     }
+    fn outer_q(&self, z: f64) -> Quarter {
+        quarter(self.outer, self.ao, self.bo, -self.inset(z))
+    }
+    fn rebate_q(&self) -> Quarter {
+        quarter(self.inner, self.ar, self.br, 0.0)
+    }
 }
 
 pub fn generate(p: &Params) -> Result<Design, String> {
@@ -580,13 +775,28 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     let mut info = Vec::new();
 
     if p.picture_width < 30.0 || p.picture_height < 30.0 {
-        return Err(tr!(l, "The picture must be at least 30 x 30 mm.", "Das Bild muss mindestens 30 x 30 mm gross sein.").into());
+        return Err(tr!(
+            l,
+            "The picture must be at least 30 x 30 mm.",
+            "Das Bild muss mindestens 30 x 30 mm gross sein."
+        )
+        .into());
     }
     if p.overlap < 1.5 {
-        return Err(tr!(l, "The picture overlap must be at least 1.5 mm.", "Die Bildüberdeckung muss mindestens 1.5 mm betragen.").into());
+        return Err(tr!(
+            l,
+            "The picture overlap must be at least 1.5 mm.",
+            "Die Bildüberdeckung muss mindestens 1.5 mm betragen."
+        )
+        .into());
     }
     if p.overlap > p.picture_width.min(p.picture_height) / 4.0 {
-        return Err(tr!(l, "The picture overlap is too large for this picture size.", "Die Bildüberdeckung ist zu gross für dieses Bildformat.").into());
+        return Err(tr!(
+            l,
+            "The picture overlap is too large for this picture size.",
+            "Die Bildüberdeckung ist zu gross für dieses Bildformat."
+        )
+        .into());
     }
     let rebate_width = p.frame_width - p.overlap - p.picture_clearance;
     if rebate_width < 13.0 {
@@ -604,10 +814,20 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         ));
     }
     if p.front_wall < 1.2 || p.back_panel_thickness < 1.2 {
-        return Err(tr!(l, "Front wall and back panel must be at least 1.2 mm thick.", "Vorderwand und Rückwand müssen mindestens 1.2 mm dick sein.").into());
+        return Err(tr!(
+            l,
+            "Front wall and back panel must be at least 1.2 mm thick.",
+            "Vorderwand und Rückwand müssen mindestens 1.2 mm dick sein."
+        )
+        .into());
     }
     if p.tolerance < 0.0 || p.tolerance > 1.0 {
-        return Err(tr!(l, "The tolerance must be between 0 and 1 mm.", "Die Toleranz muss zwischen 0 und 1 mm liegen.").into());
+        return Err(tr!(
+            l,
+            "The tolerance must be between 0 and 1 mm.",
+            "Die Toleranz muss zwischen 0 und 1 mm liegen."
+        )
+        .into());
     }
 
     let ar = p.picture_width / 2.0 + p.picture_clearance;
@@ -635,7 +855,14 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         Outline::Rect
     };
     if p.shape == FrameShape::Oval {
-        info.push(tr!(l, "Oval frame: cut the picture (and glass) to an oval.", "Ovaler Rahmen: Bild (und Glas) oval zuschneiden.").into());
+        info.push(
+            tr!(
+                l,
+                "Oval frame: cut the picture (and glass) to an oval.",
+                "Ovaler Rahmen: Bild (und Glas) oval zuschneiden."
+            )
+            .into(),
+        );
     }
 
     let mut front = p.front_wall;
@@ -663,7 +890,11 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     let max_profile = (rebate_width - 4.0).min(depth - 1.0).max(0.0);
     let ps = p.profile_size.clamp(0.0, max_profile);
     if p.profile != Profile::Flat && ps + 1e-9 < p.profile_size {
-        warnings.push(tr!(l, format!("Profile size limited to {ps:.1} mm."), format!("Profilgrösse auf {ps:.1} mm begrenzt.")));
+        warnings.push(tr!(
+            l,
+            format!("Profile size limited to {ps:.1} mm."),
+            format!("Profilgrösse auf {ps:.1} mm begrenzt.")
+        ));
     }
     let profile: Vec<(f64, f64)> = match p.profile {
         Profile::Flat => vec![],
@@ -672,7 +903,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         Profile::Round => {
             // quarter round; its lower part is a 45° chamfer (printable without overhang)
             let r = ps;
-            let k = 1.0 - std::f64::consts::FRAC_1_SQRT_2;
+            let k = 1.0 - FRAC_1_SQRT_2;
             let mut v = vec![(0.0, 2.0 * k * r)];
             let n = 6;
             for i in 0..=n {
@@ -701,54 +932,160 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         inner,
         profile,
     };
-    let inset0 = m.inset(0.0);
 
-    // ---------------- Splitting the frame ----------------
-    let frame_dovetail = |k: usize| -> Dovetail {
-        let s_in = if k % 2 == 0 { ar } else { br };
-        let s_out = if k % 2 == 0 { ao } else { bo } - inset0;
-        let usable = s_out - s_in - 3.0;
-        let head = (usable - 2.0 * p.tolerance).max(4.0);
-        Dovetail {
-            s_c: (s_in + s_out) / 2.0,
-            neck: head * 0.6,
-            head,
-            length: (head * 0.8).clamp(4.0, 10.0),
-            clearance: p.tolerance,
+    // ---------------- Joints ----------------
+    let key_depth = (m.depth - KEY_FRONT_SKIN).min(KEY_MAX_DEPTH);
+    let key_z = m.depth - key_depth;
+    if p.joint == Joint::HiddenKey && key_depth < 2.5 {
+        return Err(tr!(
+            l,
+            "The frame is too thin for hidden keys – increase the front wall.",
+            "Der Rahmen ist zu dünn für unsichtbare Steckverbindungen – Vorderwand verstärken."
+        )
+        .into());
+    }
+    let rebate_q = m.rebate_q();
+    let joint_geo = |c: Cut| -> Result<JointGeo, String> {
+        let (u, t) = cut_dirs(c);
+        let o = match c {
+            Cut::Axis(_) => [0.0, 0.0],
+            Cut::Mitre(_) => ring_point(&rebate_q, c),
+        };
+        let s_of = |q: &Quarter| {
+            let pt = ring_point(q, c);
+            (pt[0] - o[0]) * u[0] + (pt[1] - o[1]) * u[1]
+        };
+        let s_in = s_of(&rebate_q);
+        match p.joint {
+            Joint::Dovetail => {
+                let s_out = s_of(&m.outer_q(0.0));
+                let head = (s_out - s_in - 3.0 - 2.0 * p.tolerance).max(4.0);
+                Ok(JointGeo {
+                    o,
+                    u,
+                    t,
+                    s_c: (s_in + s_out) / 2.0,
+                    neck: head * 0.6,
+                    head,
+                    length: (head * 0.8).clamp(4.0, 10.0),
+                    clearance: p.tolerance,
+                })
+            }
+            Joint::HiddenKey => {
+                let oq = m.outer_q(key_z);
+                let s_out = s_of(&oq);
+                let outer_ring = vec![full_ring(&oq)];
+                let rebate_ring = vec![full_ring(&rebate_q)];
+                let c = p.tolerance;
+                let head0 = (s_out - s_in - 2.0 * c - 4.0).min(14.0);
+                // Try to place the key fully inside the material (with a minimum wall),
+                // moving it towards the inner corner and shrinking it if necessary.
+                for step in 0..=10 {
+                    let scale = 1.0 - 0.05 * step as f64;
+                    let head = head0 * scale;
+                    if head < 6.0 {
+                        break;
+                    }
+                    let length = (head * 0.6).clamp(4.0, 8.0);
+                    let mid = (s_in + s_out) / 2.0;
+                    let mut s_c = mid;
+                    while s_c - head / 2.0 - c >= s_in + 1.5 - 1e-9 {
+                        let j = JointGeo {
+                            o,
+                            u,
+                            t,
+                            s_c,
+                            neck: head * 0.55,
+                            head,
+                            length,
+                            clearance: c + WALL,
+                        };
+                        let pts: Vec<P2> = j.socket_start().into_iter().chain(j.socket_end()).collect();
+                        let ok = pts
+                            .iter()
+                            .all(|&q| contains(&outer_ring, q) && !contains(&rebate_ring, q));
+                        if ok {
+                            return Ok(JointGeo { clearance: c, ..j });
+                        }
+                        s_c -= 0.5;
+                    }
+                }
+                Err(tr!(
+                    l,
+                    "The frame is too narrow for hidden keys – choose a wider frame.",
+                    "Der Rahmen ist zu schmal für unsichtbare Steckverbindungen – Rahmen breiter wählen."
+                )
+                .into())
+            }
         }
     };
-    let frame_dovetails: [Dovetail; 4] = std::array::from_fn(frame_dovetail);
+    let edge_type = |zm: f64| -> Edge {
+        match p.joint {
+            Joint::Dovetail => Edge::Dovetail,
+            Joint::HiddenKey if zm > key_z => Edge::KeySocket,
+            Joint::HiddenKey => Edge::Plain,
+        }
+    };
 
-    let outer_q_max = quarter(outer, ao, bo, 0.0);
-    let rebate_q = quarter(inner, ar, br, 0.0);
-    let mut split = None;
-    for s in SPLITS {
-        let ok = s.iter().all(|&(k0, k1)| {
-            let (w, h) = bbox2(&piece_rings(&outer_q_max, Some(&rebate_q), k0, k1, &frame_dovetails));
-            fits(p, w, h)
+    // ---------------- Splitting the frame ----------------
+    let outer_q_back = m.outer_q(m.depth);
+    let mut split: Option<(Vec<Cut>, Vec<JointGeo>)> = None;
+    for cuts in split_candidates(p.joint) {
+        if cuts.is_empty() && p.always_split {
+            continue;
+        }
+        let joints = cuts.iter().map(|&c| joint_geo(c)).collect::<Result<Vec<_>, _>>()?;
+        let ok = (0..cuts.len().max(1)).all(|i| {
+            fits(
+                p,
+                &piece_rings(&outer_q_back, Some(&rebate_q), &cuts, &joints, i, edge_type(m.depth)),
+            )
         });
         if ok {
-            split = Some(s);
+            split = Some((cuts, joints));
             break;
         }
     }
-    let Some(split) = split else {
+    let Some((cuts, joints)) = split else {
         let (w, h) = (2.0 * ao, 2.0 * bo);
+        let n = if p.joint == Joint::HiddenKey { 8 } else { 4 };
+        let hint = if p.joint == Joint::Dovetail {
+            tr!(
+                l,
+                " Tip: the hidden key joint (45° mitre) allows up to 8 pieces.",
+                " Tipp: Die unsichtbare Steckverbindung (45° Gehrung) erlaubt bis zu 8 Teile."
+            )
+        } else {
+            ""
+        };
         return Err(tr!(
             l,
-            format!("The frame ({w:.0} x {h:.0} mm) is too large for the print bed even in 4 pieces."),
-            format!("Der Rahmen ({w:.0} x {h:.0} mm) ist auch in 4 Teilen zu gross für das Druckbett.")
+            format!("The frame ({w:.0} x {h:.0} mm) is too large for the print bed even in {n} pieces.{hint}"),
+            format!("Der Rahmen ({w:.0} x {h:.0} mm) ist auch in {n} Teilen zu gross für das Druckbett.{hint}")
         ));
     };
-    let cuts = cut_axes(split);
-    if split.len() > 1 {
-        let n = split.len();
-        info.push(tr!(
-            l,
-            format!("The frame is split into {n} pieces joined by dovetails."),
-            format!("Der Rahmen wird in {n} Teile mit Schwalbenschwanz-Verbindungen geteilt.")
-        ));
+    let n_pieces = cuts.len().max(1);
+    if n_pieces > 1 {
+        info.push(match p.joint {
+            Joint::Dovetail => tr!(
+                l,
+                format!("The frame is split into {n_pieces} pieces joined by dovetails."),
+                format!("Der Rahmen wird in {n_pieces} Teile mit Schwalbenschwanz-Verbindungen geteilt.")
+            ),
+            Joint::HiddenKey => tr!(
+                l,
+                format!(
+                    "The frame is split into {n_pieces} pieces (45° mitres) joined by {} hidden keys.",
+                    cuts.len()
+                ),
+                format!(
+                    "Der Rahmen wird in {n_pieces} Teile (45° Gehrung) mit {} unsichtbaren Steckverbindungen geteilt.",
+                    cuts.len()
+                )
+            ),
+        });
     }
+    let axis_cut = |k: usize| cuts.contains(&Cut::Axis(k));
 
     // ---------------- Feet (position) ----------------
     let foot_width;
@@ -776,9 +1113,9 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     // ---------------- Hanger (position) ----------------
     let mut hangers: Vec<HangerFeature> = Vec::new();
     if p.hanger != Hanger::None {
-        let oq = &outer_q_max;
-        let iq = &rebate_q;
-        let two = cuts[1] || 2.0 * ao > 300.0;
+        let oq = &quarter(outer, ao, bo, 0.0).pts;
+        let iq = &rebate_q.pts;
+        let two = axis_cut(1) || 2.0 * ao > 300.0;
         let xs: Vec<f64> = if two { vec![-ar / 2.0, ar / 2.0] } else { vec![0.0] };
         let mut ok = true;
         let mut new = Vec::new();
@@ -847,10 +1184,19 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     }
 
     // ---------------- Pegs for the turn buttons ----------------
+    let mut blocked_axis = [None; 4];
+    let mut blocked_circles: Vec<(P2, f64)> = Vec::new();
+    for (c, j) in cuts.iter().zip(&joints) {
+        if let Cut::Axis(k) = c {
+            blocked_axis[*k] = Some(j.length + j.clearance + 9.0);
+        }
+        let r = ((j.head / 2.0).powi(2) + j.length.powi(2)).sqrt() + j.clearance;
+        blocked_circles.push((j.center(), r + PEG_HEAD_R + 1.5));
+    }
     let pegs = peg_positions(
         &m,
-        &cuts,
-        &frame_dovetails,
+        &blocked_axis,
+        &blocked_circles,
         &hangers,
         &foot_x,
         foot_width,
@@ -860,17 +1206,22 @@ pub fn generate(p: &Params) -> Result<Design, String> {
 
     // ---------------- Frame pieces ----------------
     let mut parts = Vec::new();
-    for (pi, &(k0, k1)) in split.iter().enumerate() {
+    let mut zs = vec![0.0, m.depth, m.front];
+    if m.inner_chamfer > 0.0 {
+        zs.push(m.inner_chamfer);
+    }
+    zs.extend(m.profile.iter().map(|x| x.0));
+    if p.joint == Joint::HiddenKey && !cuts.is_empty() {
+        zs.push(key_z);
+    }
+    for pi in 0..n_pieces {
+        let reference = piece_rings(&outer_q_back, Some(&rebate_q), &cuts, &joints, pi, Edge::Plain);
         let my_hangers: Vec<HangerFeature> = hangers
             .iter()
             .copied()
-            .filter(|h| piece_contains(k0, k1, h.center()))
+            .filter(|h| contains(&reference, h.center()))
             .collect();
-        let mut zs = vec![0.0, m.depth, m.front];
-        if m.inner_chamfer > 0.0 {
-            zs.push(m.inner_chamfer);
-        }
-        zs.extend(m.profile.iter().map(|x| x.0));
+        let mut zs = zs.clone();
         for h in &my_hangers {
             zs.extend(h.z_planes(m.depth));
         }
@@ -879,13 +1230,13 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         zs.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
 
         let rings = |z: f64, zm: f64| -> Vec<Vec<P2>> {
-            let oq = quarter(m.outer, m.ao, m.bo, -m.inset(z));
+            let oq = m.outer_q(z);
             let iq = if zm < m.front {
                 quarter(m.inner, m.aw, m.bw, (m.inner_chamfer - z).max(0.0))
             } else {
-                quarter(m.inner, m.ar, m.br, 0.0)
+                m.rebate_q()
             };
-            let mut rs = piece_rings(&oq, Some(&iq), k0, k1, &frame_dovetails);
+            let mut rs = piece_rings(&oq, Some(&iq), &cuts, &joints, pi, edge_type(zm));
             for h in &my_hangers {
                 if let Some(r) = h.ring(m.depth, z, zm) {
                     rs.push(rev(r));
@@ -904,18 +1255,18 @@ pub fn generate(p: &Params) -> Result<Design, String> {
                 rings1: rings(z1, zm),
             });
         }
-        for c in pegs.iter().filter(|c| piece_contains(k0, k1, **c)) {
+        for c in pegs.iter().filter(|c| contains(&reference, **c)) {
             layers.extend(peg_layers(*c, m.depth));
         }
         let mut mesh = build_mesh(&layers);
+        mesh.rotate_z(fit_angle(p, &reference).unwrap_or(0.0));
         mesh.center_on_bed();
-        rotate_to_fit(p, &mut mesh);
-        let single = split.len() == 1;
+        let single = n_pieces == 1;
         parts.push(Part {
             name: if single {
                 tr!(l, "Frame", "Rahmen").to_string()
             } else {
-                let (n, pos) = (pi + 1, piece_name(k0, k1, l));
+                let (n, pos) = (pi + 1, piece_position(&reference, ao, bo, l));
                 tr!(l, format!("Frame piece {n} – {pos}"), format!("Rahmen Teil {n} – {pos}"))
             },
             file: if single {
@@ -931,42 +1282,57 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     let ap = ar - 0.3;
     let bp = br - 0.3;
     let bp_q = quarter(inner, ap, bp, 0.0);
-    let bp_dovetails: [Dovetail; 4] = std::array::from_fn(|k| {
-        let s_out = if k % 2 == 0 { ap } else { bp };
-        let head = (s_out * 0.35).min(14.0);
-        Dovetail {
+    let bp_joint = |c: Cut, scale: f64| -> JointGeo {
+        let (u, t) = cut_dirs(c);
+        let s_out = match c {
+            Cut::Axis(k) if k % 2 == 0 => ap,
+            _ => bp,
+        };
+        let head = (s_out * 0.35).min(14.0) * scale;
+        JointGeo {
+            o: [0.0, 0.0],
+            u,
+            t,
             s_c: s_out / 2.0,
             neck: head * 0.6,
             head,
             length: (head * 0.7).min(9.0),
             clearance: p.tolerance,
         }
-    });
+    };
     let mut bp_split = None;
-    for s in SPLITS {
-        if s.iter().all(|&(k0, k1)| {
-            let (w, h) = bbox2(&piece_rings(&bp_q, None, k0, k1, &bp_dovetails));
-            fits(p, w, h)
-        }) {
-            bp_split = Some(s);
-            break;
+    'search: for cuts in split_candidates(Joint::Dovetail) {
+        // shorter dovetails if the normal ones make a piece too large
+        for scale in [1.0, 0.75, 0.55] {
+            let joints: Vec<JointGeo> = cuts.iter().map(|&c| bp_joint(c, scale)).collect();
+            if (0..cuts.len().max(1))
+                .all(|i| fits(p, &piece_rings(&bp_q, None, &cuts, &joints, i, Edge::Dovetail)))
+            {
+                bp_split = Some((cuts, joints));
+                break 'search;
+            }
         }
     }
-    let bp_split = bp_split.ok_or(tr!(l, "The back panel is too large for the print bed.", "Die Rückwand ist zu gross für das Druckbett."))?;
-    for (pi, &(k0, k1)) in bp_split.iter().enumerate() {
-        let rings = piece_rings(&bp_q, None, k0, k1, &bp_dovetails);
+    let (bp_cuts, bp_joints) = bp_split.ok_or(tr!(
+        l,
+        "The back panel is too large for the print bed.",
+        "Die Rückwand ist zu gross für das Druckbett."
+    ))?;
+    let bp_pieces = bp_cuts.len().max(1);
+    for pi in 0..bp_pieces {
+        let rings = piece_rings(&bp_q, None, &bp_cuts, &bp_joints, pi, Edge::Dovetail);
+        let pos = piece_position(&rings, ap, bp, l);
+        let angle = fit_angle(p, &rings).unwrap_or(0.0);
         let mut mesh = build_mesh(&[Layer::prism(0.0, p.back_panel_thickness, rings)]);
+        mesh.rotate_z(angle);
         mesh.center_on_bed();
-        rotate_to_fit(p, &mut mesh);
-        let (name, file) = if bp_split.len() == 1 {
+        let (name, file) = if bp_pieces == 1 {
             (tr!(l, "Back panel", "Rückwand").to_string(), "back_panel.stl".to_string())
         } else {
+            let n = pi + 1;
             (
-                {
-                    let (n, pos) = (pi + 1, piece_name(k0, k1, l));
-                    tr!(l, format!("Back panel piece {n} – {pos}"), format!("Rückwand Teil {n} – {pos}"))
-                },
-                format!("back_panel_piece_{}.stl", pi + 1),
+                tr!(l, format!("Back panel piece {n} – {pos}"), format!("Rückwand Teil {n} – {pos}")),
+                format!("back_panel_piece_{n}.stl"),
             )
         };
         parts.push(Part { name, file, mesh });
@@ -982,10 +1348,36 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     }
     button_plate.center_on_bed();
     parts.push(Part {
-        name: tr!(l, format!("Turn buttons ({} pcs)", pegs.len()), format!("Drehriegel ({} Stück)", pegs.len())),
+        name: tr!(
+            l,
+            format!("Turn buttons ({} pcs)", pegs.len()),
+            format!("Drehriegel ({} Stück)", pegs.len())
+        ),
         file: "turn_buttons.stl".into(),
         mesh: button_plate,
     });
+
+    // ---------------- Hidden keys ----------------
+    if p.joint == Joint::HiddenKey && !cuts.is_empty() {
+        let thickness = key_depth - 0.2;
+        let mut plate = Mesh::default();
+        let mut x = 0.0;
+        for j in &joints {
+            let key = key_mesh(j, thickness);
+            plate.append(&key, [x + j.head / 2.0, 0.0, 0.0]);
+            x += j.head + 4.0;
+        }
+        plate.center_on_bed();
+        parts.push(Part {
+            name: tr!(
+                l,
+                format!("Hidden keys ({} pcs)", joints.len()),
+                format!("Steckkeile ({} Stück)", joints.len())
+            ),
+            file: "hidden_keys.stl".into(),
+            mesh: plate,
+        });
+    }
 
     // ---------------- Feet ----------------
     if !foot_x.is_empty() {
@@ -998,7 +1390,11 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         }
         plate.center_on_bed();
         parts.push(Part {
-            name: tr!(l, format!("Stand feet ({} pcs)", foot_x.len()), format!("Standfüsse ({} Stück)", foot_x.len())),
+            name: tr!(
+                l,
+                format!("Stand feet ({} pcs)", foot_x.len()),
+                format!("Standfüsse ({} Stück)", foot_x.len())
+            ),
             file: "stand_feet.stl".into(),
             mesh: plate,
         });
@@ -1012,7 +1408,9 @@ pub fn generate(p: &Params) -> Result<Design, String> {
             warnings.push(tr!(
                 l,
                 format!("Internal note: {name} has {open} open edges – let your slicer repair it."),
-                format!("Interner Hinweis: {name} hat {open} offene Kanten – bitte im Slicer reparieren lassen.")
+                format!(
+                    "Interner Hinweis: {name} hat {open} offene Kanten – bitte im Slicer reparieren lassen."
+                )
             ));
         }
     }
@@ -1042,8 +1440,9 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         &m,
         &parts,
         &pegs,
-        split.len(),
-        bp_split.len(),
+        n_pieces,
+        bp_pieces,
+        cuts.len(),
         &hangers,
         foot_x.len(),
     );
@@ -1056,20 +1455,11 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     })
 }
 
-fn rotate_to_fit(p: &Params, mesh: &mut Mesh) {
-    let (lo, hi) = mesh.bbox();
-    let (w, h) = (hi[0] - lo[0], hi[1] - lo[1]);
-    if w > p.bed_x - BED_MARGIN || h > p.bed_y - BED_MARGIN {
-        mesh.rotate_z90();
-        mesh.center_on_bed();
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn peg_positions(
     m: &Dims,
-    cuts: &[bool; 4],
-    dovetails: &[Dovetail; 4],
+    blocked_axis: &[Option<f64>; 4],
+    blocked_circles: &[(P2, f64)],
     hangers: &[HangerFeature],
     foot_x: &[f64],
     foot_width: f64,
@@ -1083,14 +1473,13 @@ fn peg_positions(
         let half = if k % 2 == 0 { m.br } else { m.ar };
         let usable = if oval { half * 0.6 } else { half - 9.0 };
         let mut n = ((2.0 * half / 110.0).round() as usize).max(1);
-        if cuts[k] && n % 2 == 1 {
+        if blocked_axis[k].is_some() && n % 2 == 1 {
             n += 1;
         }
         // keep-out zones along the side
         let mut blocked: Vec<(f64, f64)> = Vec::new();
-        if cuts[k] {
-            let l = dovetails[k].length + 9.0;
-            blocked.push((-l, l));
+        if let Some(w) = blocked_axis[k] {
+            blocked.push((-w, w));
         }
         if k == 1 {
             for h in hangers {
@@ -1105,24 +1494,9 @@ fn peg_positions(
                 blocked.push((fx - w, fx + w));
             }
         }
-        let free = |s: f64| s.abs() <= usable && blocked.iter().all(|&(a, b)| s < a || s > b);
-        for i in 0..n {
-            let s0 = (i as f64 + 0.5) / n as f64 * 2.0 * half - half;
-            let mut found = None;
-            for step in 0..200 {
-                let delta = (step / 2) as f64 * 2.0 * if step % 2 == 0 { 1.0 } else { -1.0 };
-                let s = s0 + delta;
-                if free(s) {
-                    found = Some(s);
-                    break;
-                }
-            }
-            let Some(s) = found else {
-                warnings.push(tr!(l, "A turn button could not be placed.", "Ein Drehriegel konnte nicht platziert werden.").into());
-                continue;
-            };
-            let (u, t) = axis(k);
-            let pos = if oval {
+        let (u, t) = cut_dirs(Cut::Axis(k));
+        let pos = |s: f64| -> P2 {
+            if oval {
                 let (a, b) = (m.ar, m.br);
                 let (x, y) = if k % 2 == 0 {
                     let y = s * t[1];
@@ -1134,13 +1508,51 @@ fn peg_positions(
                     (x, y)
                 };
                 let nrm = [x / (a * a), y / (b * b)];
-                let l = (nrm[0] * nrm[0] + nrm[1] * nrm[1]).sqrt();
-                [x + d * nrm[0] / l, y + d * nrm[1] / l]
+                let len = (nrm[0] * nrm[0] + nrm[1] * nrm[1]).sqrt();
+                [x + d * nrm[0] / len, y + d * nrm[1] / len]
             } else {
                 let base = if k % 2 == 0 { m.ar } else { m.br };
                 [u[0] * (base + d) + t[0] * s, u[1] * (base + d) + t[1] * s]
-            };
-            res.push(pos);
+            }
+        };
+        let free = |s: f64| {
+            let q = pos(s);
+            s.abs() <= usable
+                && blocked.iter().all(|&(a, b)| s < a || s > b)
+                && blocked_circles
+                    .iter()
+                    .all(|(c, r)| (q[0] - c[0]).hypot(q[1] - c[1]) > *r)
+        };
+        for i in 0..n {
+            let s0 = (i as f64 + 0.5) / n as f64 * 2.0 * half - half;
+            let mut found = None;
+            for step in 0..200 {
+                let delta = (step / 2) as f64 * 2.0 * if step % 2 == 0 { 1.0 } else { -1.0 };
+                let s = s0 + delta;
+                if free(s) {
+                    found = Some(s);
+                    break;
+                }
+            }
+            match found {
+                Some(s) => {
+                    let q = pos(s);
+                    if res
+                        .iter()
+                        .all(|r: &P2| (r[0] - q[0]).hypot(r[1] - q[1]) > 2.0 * BUTTON_R)
+                    {
+                        res.push(q);
+                    }
+                }
+                None => warnings.push(
+                    tr!(
+                        l,
+                        "A turn button could not be placed.",
+                        "Ein Drehriegel konnte nicht platziert werden."
+                    )
+                    .into(),
+                ),
+            }
         }
     }
     res
@@ -1154,6 +1566,7 @@ fn instructions(
     pegs: &[P2],
     frame_pieces: usize,
     bp_pieces: usize,
+    n_keys: usize,
     hangers: &[HangerFeature],
     feet: usize,
 ) -> String {
@@ -1213,13 +1626,20 @@ fn instructions(
         s += &tr!(
             l,
             format!(
-                "  * Dovetail fit with {t:.2} mm clearance. If too tight, increase the tolerance \
+                "  * Joint clearance {t:.2} mm. If too tight, increase the tolerance \
                  or enable elephant's-foot compensation in your slicer.\n"
             ),
             format!(
-                "  * Schwalbenschwanz-Passung mit {t:.2} mm Spiel. Bei zu strammem Sitz die \
+                "  * Passungsspiel der Verbindungen {t:.2} mm. Bei zu strammem Sitz die \
                  Toleranz erhöhen oder die Elefantenfuss-Kompensation im Slicer aktivieren.\n"
             )
+        );
+    }
+    if n_keys > 0 {
+        s += tr!(
+            l,
+            "  * Hidden keys: 100 % infill for maximum strength.\n",
+            "  * Steckkeile: 100 % Infill für maximale Festigkeit.\n"
         );
     }
     s += tr!(
@@ -1229,18 +1649,41 @@ fn instructions(
     );
     let mut n = 1;
     if frame_pieces > 1 {
-        s += &tr!(
-            l,
-            format!(
-                "  {n}. Lay the frame pieces face down on a flat surface and push the dovetails \
-                 together vertically from above.\n"
-            ),
-            format!(
-                "  {n}. Rahmenteile mit der Sichtseite nach unten auf eine ebene Fläche legen und \
-                 die Schwalbenschwänze von oben senkrecht ineinanderschieben.\n"
-            )
-        );
-        n += 1;
+        if n_keys > 0 && p.joint == Joint::HiddenKey {
+            s += &tr!(
+                l,
+                format!(
+                    "  {n}. Lay the frame pieces face down on a flat surface and push them together \
+                     at the 45° mitres.\n\
+                     \x20 {}. Press the {n_keys} bow-tie keys (chamfered side down) into the recesses on \
+                     the back that span the joints, until they are flush. The keys are invisible \
+                     from the front.\n",
+                    n + 1
+                ),
+                format!(
+                    "  {n}. Rahmenteile mit der Sichtseite nach unten auf eine ebene Fläche legen und \
+                     an den 45°-Gehrungen zusammenschieben.\n\
+                     \x20 {}. Die {n_keys} Steckkeile (angefaste Seite nach unten) von hinten in die \
+                     Aussparungen über den Fugen drücken, bis sie bündig sind. Von vorne sind sie \
+                     nicht sichtbar.\n",
+                    n + 1
+                )
+            );
+            n += 2;
+        } else {
+            s += &tr!(
+                l,
+                format!(
+                    "  {n}. Lay the frame pieces face down on a flat surface and push the dovetails \
+                     together vertically from above.\n"
+                ),
+                format!(
+                    "  {n}. Rahmenteile mit der Sichtseite nach unten auf eine ebene Fläche legen und \
+                     die Schwalbenschwänze von oben senkrecht ineinanderschieben.\n"
+                )
+            );
+            n += 1;
+        }
     }
     if p.glass_thickness > 0.0 {
         let gt = p.glass_thickness;
@@ -1359,6 +1802,10 @@ mod tests {
         d
     }
 
+    fn frame_pieces(d: &Design) -> usize {
+        d.parts.iter().filter(|x| x.file.starts_with("frame")).count()
+    }
+
     #[test]
     fn default_design() {
         let d = check(&Params::default());
@@ -1402,16 +1849,53 @@ mod tests {
     fn large_split() {
         for (w, h) in [(210.0, 150.0), (150.0, 210.0), (210.0, 297.0), (300.0, 200.0)] {
             for shape in FrameShape::ALL {
-                let p = Params {
-                    picture_width: w,
-                    picture_height: h,
-                    shape,
-                    stand: Stand::ClipOnFeet,
-                    ..Params::default()
-                };
-                let d = check(&p);
-                assert!(d.parts.iter().filter(|x| x.file.starts_with("frame")).count() > 1);
+                for joint in Joint::ALL {
+                    let p = Params {
+                        picture_width: w,
+                        picture_height: h,
+                        shape,
+                        joint,
+                        stand: Stand::ClipOnFeet,
+                        ..Params::default()
+                    };
+                    let d = check(&p);
+                    assert!(frame_pieces(&d) > 1);
+                }
             }
         }
     }
+
+    #[test]
+    fn mitred_keys() {
+        for shape in FrameShape::ALL {
+            for profile in Profile::ALL {
+                for hanger in Hanger::ALL {
+                    let p = Params {
+                        shape,
+                        profile,
+                        hanger,
+                        joint: Joint::HiddenKey,
+                        always_split: true,
+                        ..Params::default()
+                    };
+                    let d = check(&p);
+                    assert!(frame_pieces(&d) >= 2, "{shape:?}");
+                    assert!(d.parts.iter().any(|x| x.file == "hidden_keys.stl"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mitred_large_needs_more_pieces() {
+        let p = Params {
+            picture_width: 297.0,
+            picture_height: 420.0,
+            joint: Joint::HiddenKey,
+            ..Params::default()
+        };
+        let d = check(&p);
+        assert!(frame_pieces(&d) >= 6);
+    }
 }
+

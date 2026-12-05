@@ -124,6 +124,29 @@ impl Stand {
     }
 }
 
+/// How frame pieces are joined when the frame is split.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Joint {
+    /// Dovetails at the centre of the sides
+    Dovetail,
+    /// 45° mitred corners with hidden bow-tie keys inserted from the back
+    HiddenKey,
+}
+
+impl Joint {
+    pub const ALL: [Joint; 2] = [Joint::Dovetail, Joint::HiddenKey];
+    pub fn name(self, l: Language) -> &'static str {
+        match self {
+            Joint::Dovetail => tr!(l, "Dovetail (side centres)", "Schwalbenschwanz (Seitenmitte)"),
+            Joint::HiddenKey => tr!(
+                l,
+                "Hidden key, 45° mitre",
+                "Unsichtbare Steckverbindung, 45° Gehrung"
+            ),
+        }
+    }
+}
+
 /// All dimensions in millimetres, angles in degrees.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -159,7 +182,11 @@ pub struct Params {
     // Printer
     pub bed_x: f64,
     pub bed_y: f64,
-    /// Clearance of the dovetail joints
+    /// Joint type of the frame pieces
+    pub joint: Joint,
+    /// Split the frame even if it would fit on the bed
+    pub always_split: bool,
+    /// Clearance of the joints
     pub tolerance: f64,
 
     /// Language of messages and instructions
@@ -188,6 +215,8 @@ impl Default for Params {
             tilt: 15.0,
             bed_x: 220.0,
             bed_y: 220.0,
+            joint: Joint::Dovetail,
+            always_split: false,
             tolerance: 0.15,
             language: Language::English,
         }

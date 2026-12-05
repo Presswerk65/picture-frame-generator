@@ -11,8 +11,12 @@ The frame assembles **without tools and without glue**.
 - Adjustable **frame width**, picture overlap, front wall, and glass, picture and back panel thickness
 - **Hanger**: integrated keyhole or integrated sawtooth hanger, recessed into the top rail
 - **Stand**: clip-on feet with adjustable tilt
-- **Automatic splitting**: if the frame is larger than the print bed, it is split into 2 or 4 pieces
-  joined by dovetails (the back panel too)
+- **Joint type** for split frames:
+  - *Dovetail*: pieces are joined at the centre of the sides (2 or 4 pieces)
+  - *Hidden key, 45° mitre*: corners are mitred like a classic wooden frame and joined by
+    bow-tie keys pressed in from the back, invisible from the front (2, 4, 6 or 8 pieces)
+- **Automatic splitting**: if the frame is larger than the print bed it is split (long pieces may
+  be placed diagonally on the bed); optionally the frame is always split, e.g. into four mitred bars
 - 3D preview; exports all STL files plus assembly instructions and the configuration
 - **Languages**: English and German (user interface, messages and instructions); defaults to the system language
 
@@ -21,7 +25,8 @@ The frame assembles **without tools and without glue**.
 | Part | How it works |
 |---|---|
 | Frame | printed face down; rebate for glass, picture and back panel |
-| Frame pieces | dovetail joints pushed together vertically; glass and back panel also keep the pieces aligned |
+| Frame pieces (dovetail) | dovetail joints pushed together vertically; glass and back panel also keep the pieces aligned |
+| Frame pieces (mitre) | 45° mitres; a printed bow-tie key is pressed into a recess spanning the joint on the back and locks both pieces; the recess does not reach the front |
 | Back panel | sits flush in the rebate |
 | Turn buttons | pressed onto slotted snap pegs on the back of the frame; they click into place and turn over the back panel |
 | Hanger | keyhole or sawtooth slot built into the frame, with a pocket for the nail head |
@@ -59,6 +64,7 @@ picture-frame-generator export --language german          # German messages and 
 | `frame.stl` or `frame_piece_N.stl` | frame (split if necessary) |
 | `back_panel.stl` or `back_panel_piece_N.stl` | back panel |
 | `turn_buttons.stl` | all turn buttons on one plate |
+| `hidden_keys.stl` | bow-tie keys (mitre joint only) |
 | `stand_feet.stl` | stand feet (if selected) |
 | `instructions.txt` | printing and assembly instructions |
 | `config.json` | parameters used |

@@ -201,6 +201,27 @@ impl App {
         egui::Grid::new("printer").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             mm(ui, tr!(l, "Bed X", "Druckbett X"), &mut p.bed_x, 80.0..=1000.0, tr!(l, "Usable width of the print bed", "Nutzbare Breite des Druckbetts"));
             mm(ui, tr!(l, "Bed Y", "Druckbett Y"), &mut p.bed_y, 80.0..=1000.0, tr!(l, "Usable depth of the print bed", "Nutzbare Tiefe des Druckbetts"));
+            ui.label(tr!(l, "Joint type", "Verbindungsart")).on_hover_text(tr!(
+                l,
+                "How the frame pieces are joined if the frame has to be split",
+                "Wie die Rahmenteile verbunden werden, wenn der Rahmen geteilt werden muss"
+            ));
+            egui::ComboBox::from_id_salt("joint")
+                .selected_text(p.joint.name(l))
+                .show_ui(ui, |ui| {
+                    for f in Joint::ALL {
+                        ui.selectable_value(&mut p.joint, f, f.name(l));
+                    }
+                });
+            ui.end_row();
+            ui.label("");
+            ui.checkbox(&mut p.always_split, tr!(l, "Always split frame", "Rahmen immer teilen"))
+                .on_hover_text(tr!(
+                    l,
+                    "Split the frame even if it would fit on the bed (e.g. mitred bars)",
+                    "Rahmen auch teilen, wenn er aufs Druckbett passen würde (z.B. Gehrungsleisten)"
+                ));
+            ui.end_row();
             mm(ui, tr!(l, "Joint tolerance", "Passungsspiel"), &mut p.tolerance, 0.0..=1.0, tr!(l, "Clearance of the dovetail joints", "Spiel der Schwalbenschwanz-Steckverbindungen"));
         });
         ui.add_space(8.0);

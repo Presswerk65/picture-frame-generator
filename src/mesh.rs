@@ -48,9 +48,14 @@ impl Mesh {
         }
     }
 
-    pub fn rotate_z90(&mut self) {
+    /// Rotates the mesh around the z axis (degrees).
+    pub fn rotate_z(&mut self, deg: f64) {
+        if deg == 0.0 {
+            return;
+        }
+        let (s, c) = deg.to_radians().sin_cos();
         for v in &mut self.vertices {
-            *v = [-v[1], v[0], v[2]];
+            *v = [v[0] * c - v[1] * s, v[0] * s + v[1] * c, v[2]];
         }
     }
 
