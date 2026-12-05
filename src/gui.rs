@@ -39,6 +39,7 @@ struct App {
     yaw: f32,
     pitch: f32,
     zoom: f32,
+    show_assembly: bool,
     output_dir: String,
     status: String,
 }
@@ -61,6 +62,7 @@ impl Default for App {
             yaw: 0.5,
             pitch: 0.9,
             zoom: 1.0,
+            show_assembly: false,
             output_dir,
             status: String::new(),
         }
@@ -299,7 +301,7 @@ impl App {
         }
     }
 
-    fn preview(&mut self, ui: &mut egui::Ui, mesh: &Mesh) {
+    fn preview(&mut self, ui: &mut egui::Ui, items: &[(&Mesh, [u8; 3])], show_bed: bool) {
         let size = ui.available_size();
         let (resp, painter) = ui.allocate_painter(size, Sense::drag());
         let rect = resp.rect;
@@ -316,7 +318,15 @@ impl App {
             }
         }
 
-        let (lo, hi) = mesh.bbox();
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for (mesh, _) in items {
+            let (a, b) = mesh.bbox();
+            for i in 0..3 {
+                lo[i] = lo[i].min(a[i]);
+                hi[i] = hi[i].max(b[i]);
+            }
+        }
         let c = [
             (lo[0] + hi[0]) / 2.0,
             (lo[1] + hi[1]) / 2.0,
@@ -342,65 +352,98 @@ impl App {
         };
         let to_screen = |v: [f32; 3]| Pos2::new(center.x + v[0] * scale, center.y - v[1] * scale);
 
-        // outline of the print bed
-        let bed = [
-            [c[0] - self.p.bed_x / 2.0, c[1] - self.p.bed_y / 2.0, lo[2]],
-            [c[0] + self.p.bed_x / 2.0, c[1] - self.p.bed_y / 2.0, lo[2]],
-            [c[0] + self.p.bed_x / 2.0, c[1] + self.p.bed_y / 2.0, lo[2]],
-            [c[0] - self.p.bed_x / 2.0, c[1] + self.p.bed_y / 2.0, lo[2]],
-        ];
-        let pts: Vec<Pos2> = bed.iter().map(|&v| to_screen(xf(v))).collect();
-        for i in 0..4 {
-            painter.line_segment(
-                [pts[i], pts[(i + 1) % 4]],
-                Stroke::new(1.0_f32, Color32::from_rgb(90, 95, 105)),
-            );
+        if show_bed {
+            // outline of the print bed
+            let bed = [
+                [c[0] - self.p.bed_x / 2.0, c[1] - self.p.bed_y / 2.0, lo[2]],
+                [c[0] + self.p.bed_x / 2.0, c[1] - self.p.bed_y / 2.0, lo[2]],
+                [c[0] + self.p.bed_x / 2.0, c[1] + self.p.bed_y / 2.0, lo[2]],
+                [c[0] - self.p.bed_x / 2.0, c[1] + self.p.bed_y / 2.0, lo[2]],
+            ];
+            let pts: Vec<Pos2> = bed.iter().map(|&v| to_screen(xf(v))).collect();
+            for i in 0..4 {
+                painter.line_segment(
+                    [pts[i], pts[(i + 1) % 4]],
+                    Stroke::new(1.0_f32, Color32::from_rgb(90, 95, 105)),
+                );
+            }
         }
 
-        let tv: Vec<[f32; 3]> = mesh.vertices.iter().map(|&v| xf(v)).collect();
-        let mut tris: Vec<(f32, usize, f32)> = Vec::with_capacity(mesh.triangles.len());
         let light = {
             let l = [-0.4f32, 0.6, -0.7];
             let n = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt();
             [l[0] / n, l[1] / n, l[2] / n]
         };
-        for (i, t) in mesh.triangles.iter().enumerate() {
-            let a = tv[t[0] as usize];
-            let b = tv[t[1] as usize];
-            let cc = tv[t[2] as usize];
-            let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-            let w = [cc[0] - a[0], cc[1] - a[1], cc[2] - a[2]];
-            // the view space (right, up, depth) is left-handed
-            let n = [
-                -(u[1] * w[2] - u[2] * w[1]),
-                -(u[2] * w[0] - u[0] * w[2]),
-                -(u[0] * w[1] - u[1] * w[0]),
-            ];
-            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-            if len < 1e-12 {
-                continue;
+        // (depth, screen points, colour)
+        let mut tris: Vec<(f32, [Pos2; 3], Color32)> = Vec::new();
+        let max_edge2 = (diag as f32 / 25.0).powi(2);
+        for (mesh, base_col) in items {
+            let tv: Vec<[f32; 3]> = mesh.vertices.iter().map(|&v| xf(v)).collect();
+            for t in &mesh.triangles {
+                let a = tv[t[0] as usize];
+                let b = tv[t[1] as usize];
+                let cc = tv[t[2] as usize];
+                let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let w = [cc[0] - a[0], cc[1] - a[1], cc[2] - a[2]];
+                // the view space (right, up, depth) is left-handed
+                let n = [
+                    -(u[1] * w[2] - u[2] * w[1]),
+                    -(u[2] * w[0] - u[0] * w[2]),
+                    -(u[0] * w[1] - u[1] * w[0]),
+                ];
+                let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                if len < 1e-12 {
+                    continue;
+                }
+                let n = [n[0] / len, n[1] / len, n[2] / len];
+                if n[2] > 0.0 {
+                    continue; // back face
+                }
+                let shade =
+                    0.3 + 0.7 * (n[0] * light[0] + n[1] * light[1] + n[2] * light[2]).max(0.0);
+                let col = Color32::from_rgb(
+                    (base_col[0] as f32 * shade) as u8,
+                    (base_col[1] as f32 * shade) as u8,
+                    (base_col[2] as f32 * shade) as u8,
+                );
+                // split long triangles so the depth sort works across parts
+                let mut stack = vec![(a, b, cc, 0u8)];
+                while let Some((a, b, cc, lvl)) = stack.pop() {
+                    let d2 = |p: [f32; 3], q: [f32; 3]| {
+                        (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)
+                    };
+                    let (ab, bc, ca) = (d2(a, b), d2(b, cc), d2(cc, a));
+                    let longest = ab.max(bc).max(ca);
+                    if lvl < 8 && longest > max_edge2 {
+                        let mid = |p: [f32; 3], q: [f32; 3]| {
+                            [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0, (p[2] + q[2]) / 2.0]
+                        };
+                        if longest == ab {
+                            let m = mid(a, b);
+                            stack.push((a, m, cc, lvl + 1));
+                            stack.push((m, b, cc, lvl + 1));
+                        } else if longest == bc {
+                            let m = mid(b, cc);
+                            stack.push((a, b, m, lvl + 1));
+                            stack.push((a, m, cc, lvl + 1));
+                        } else {
+                            let m = mid(cc, a);
+                            stack.push((a, b, m, lvl + 1));
+                            stack.push((m, b, cc, lvl + 1));
+                        }
+                        continue;
+                    }
+                    let depth = (a[2] + b[2] + cc[2]) / 3.0;
+                    tris.push((depth, [to_screen(a), to_screen(b), to_screen(cc)], col));
+                }
             }
-            let n = [n[0] / len, n[1] / len, n[2] / len];
-            if n[2] > 0.0 {
-                continue; // back face
-            }
-            let shade = 0.3 + 0.7 * (n[0] * light[0] + n[1] * light[1] + n[2] * light[2]).max(0.0);
-            let depth = (a[2] + b[2] + cc[2]) / 3.0;
-            tris.push((depth, i, shade));
         }
         tris.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         let mut m = egui::Mesh::default();
-        let base_col = [222.0f32, 168.0, 96.0];
-        for (_, i, shade) in tris {
-            let t = mesh.triangles[i];
-            let col = Color32::from_rgb(
-                (base_col[0] * shade) as u8,
-                (base_col[1] * shade) as u8,
-                (base_col[2] * shade) as u8,
-            );
+        for (_, pts, col) in tris {
             let base = m.vertices.len() as u32;
-            for k in 0..3 {
-                m.colored_vertex(to_screen(tv[t[k] as usize]), col);
+            for p in pts {
+                m.colored_vertex(p, col);
             }
             m.add_triangle(base, base + 1, base + 2);
         }
@@ -410,11 +453,19 @@ impl App {
             egui::Align2::LEFT_BOTTOM,
             {
                 let ms = self.gen_ms;
-                tr!(
-                    self.p.language,
-                    format!("Drag: rotate   Scroll: zoom   (part shown in print orientation, generated in {ms:.0} ms)"),
-                    format!("Ziehen: drehen   Mausrad: zoomen   (Teil in Druckposition, erzeugt in {ms:.0} ms)")
-                )
+                if show_bed {
+                    tr!(
+                        self.p.language,
+                        format!("Drag: rotate   Scroll: zoom   (part shown in print orientation, generated in {ms:.0} ms)"),
+                        format!("Ziehen: drehen   Mausrad: zoomen   (Teil in Druckposition, erzeugt in {ms:.0} ms)")
+                    )
+                } else {
+                    tr!(
+                        self.p.language,
+                        format!("Drag: rotate   Scroll: zoom   (assembled frame, front facing up, generated in {ms:.0} ms)"),
+                        format!("Ziehen: drehen   Mausrad: zoomen   (zusammengebauter Rahmen, Sichtseite oben, erzeugt in {ms:.0} ms)")
+                    )
+                }
             },
             egui::FontId::proportional(12.0),
             Color32::GRAY,
@@ -493,6 +544,16 @@ impl eframe::App for App {
                     }
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(
+                            &mut self.show_assembly,
+                            tr!(l, "Complete frame", "Kompletter Rahmen"),
+                        )
+                        .on_hover_text(tr!(
+                            l,
+                            "Show all parts assembled (front facing up)",
+                            "Alle Teile zusammengebaut anzeigen (Sichtseite oben)"
+                        ));
+                        ui.separator();
                         for (i, part) in d.parts.iter().enumerate() {
                             let (lo, hi) = part.mesh.bbox();
                             let txt = format!(
@@ -502,20 +563,27 @@ impl eframe::App for App {
                                 hi[1] - lo[1],
                                 hi[2] - lo[2]
                             );
-                            if ui.selectable_label(self.selected == i, txt).clicked() {
+                            if ui
+                                .selectable_label(!self.show_assembly && self.selected == i, txt)
+                                .clicked()
+                            {
                                 self.selected = i;
+                                self.show_assembly = false;
                             }
                         }
                     });
                     ui.add_space(4.0);
                 }
             }
-            let mesh = match &self.result {
-                Some(Ok(d)) => d.parts.get(self.selected).map(|p| p.mesh.clone()),
-                _ => None,
-            };
-            if let Some(mesh) = mesh {
-                self.preview(ui, &mesh);
+            if let Some(Ok(d)) = self.result.take() {
+                if self.show_assembly {
+                    let items: Vec<(&Mesh, [u8; 3])> =
+                        d.assembly.iter().map(|(m, c)| (m, *c)).collect();
+                    self.preview(ui, &items, false);
+                } else if let Some(part) = d.parts.get(self.selected) {
+                    self.preview(ui, &[(&part.mesh, crate::design::WOOD_A)], true);
+                }
+                self.result = Some(Ok(d));
             }
             if self.job.is_some() {
                 ctx.request_repaint();

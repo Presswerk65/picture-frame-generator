@@ -48,6 +48,22 @@ impl Mesh {
         }
     }
 
+    pub fn translate(&mut self, d: [f64; 3]) {
+        for v in &mut self.vertices {
+            for i in 0..3 {
+                v[i] += d[i];
+            }
+        }
+    }
+
+    /// Rotates by 180° around the y axis, so the print bed side (front of the
+    /// frame) faces up and x appears as seen from the front.
+    pub fn flip_front_up(&mut self) {
+        for v in &mut self.vertices {
+            *v = [-v[0], v[1], -v[2]];
+        }
+    }
+
     /// Rotates the mesh around the z axis (degrees).
     pub fn rotate_z(&mut self, deg: f64) {
         if deg == 0.0 {

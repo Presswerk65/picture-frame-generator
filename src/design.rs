@@ -72,8 +72,18 @@ pub struct Part {
     pub mesh: Mesh,
 }
 
+/// Colours of the assembled view.
+pub const WOOD_A: [u8; 3] = [222, 168, 96];
+pub const WOOD_B: [u8; 3] = [196, 140, 74];
+pub const PANEL: [u8; 3] = [150, 150, 158];
+pub const HARDWARE: [u8; 3] = [70, 74, 82];
+pub const CONNECTOR: [u8; 3] = [210, 70, 60];
+pub const PICTURE: [u8; 3] = [150, 200, 235];
+
 pub struct Design {
     pub parts: Vec<Part>,
+    /// All parts in their assembled position (front facing up) with colours
+    pub assembly: Vec<(Mesh, [u8; 3])>,
     pub warnings: Vec<String>,
     pub info: Vec<String>,
     pub instructions: String,
@@ -1378,6 +1388,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
 
     // ---------------- Frame pieces ----------------
     let mut parts = Vec::new();
+    let mut assembly: Vec<(Mesh, [u8; 3])> = Vec::new();
     let mut zs = vec![0.0, m.depth, m.front];
     if m.inner_chamfer > 0.0 {
         zs.push(m.inner_chamfer);
@@ -1434,6 +1445,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
             layers.extend(peg_layers(*c, m.depth));
         }
         let mut mesh = build_mesh(&layers);
+        assembly.push((mesh.clone(), if pi % 2 == 0 { WOOD_A } else { WOOD_B }));
         mesh.rotate_z(fit_angle(p, &reference).unwrap_or(0.0));
         mesh.center_on_bed();
         let single = n_pieces == 1;
@@ -1501,6 +1513,9 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         let pos = piece_position(&rings, ap, bp, l);
         let angle = fit_angle(p, &rings).unwrap_or(0.0);
         let mut mesh = build_mesh(&[Layer::prism(0.0, p.back_panel_thickness, rings)]);
+        let mut placed = mesh.clone();
+        placed.translate([0.0, 0.0, m.depth - p.back_panel_thickness]);
+        assembly.push((placed, PANEL));
         mesh.rotate_z(angle);
         mesh.center_on_bed();
         let (name, file) = if bp_pieces == 1 {
@@ -1517,6 +1532,19 @@ pub fn generate(p: &Params) -> Result<Design, String> {
 
     // ---------------- Turn buttons ----------------
     let button = turn_button_mesh();
+    for q in &pegs {
+        // turn the button towards the back panel
+        let (dx, dy) = (q[0].abs() - ar, q[1].abs() - br);
+        let dir: P2 = if dy > dx {
+            [0.0, -q[1].signum()]
+        } else {
+            [-q[0].signum(), 0.0]
+        };
+        let mut b = button.clone();
+        b.rotate_z(dir[1].atan2(dir[0]).to_degrees());
+        b.translate([q[0], q[1], m.depth]);
+        assembly.push((b, HARDWARE));
+    }
     let mut button_plate = Mesh::default();
     let columns = 4usize;
     for i in 0..pegs.len() {
@@ -1541,6 +1569,11 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         let mut x = 0.0;
         for j in &joints {
             let key = key_mesh(j, thickness);
+            let mut placed = key.clone();
+            placed.rotate_z(j.u[1].atan2(j.u[0]).to_degrees());
+            let c = j.center();
+            placed.translate([c[0], c[1], key_z]);
+            assembly.push((placed, CONNECTOR));
             plate.append(&key, [x + j.head / 2.0, 0.0, 0.0]);
             x += j.head + 4.0;
         }
@@ -1565,6 +1598,15 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     if n_dowels > 0 {
         let length = joints.iter().map(|j| j.length).fold(f64::INFINITY, f64::min);
         let pin = dowel_mesh(&dowel_profile, 2.0 * length - 1.0);
+        for j in &joints {
+            for &sp in &j.pins[..j.n_pins] {
+                let mut placed = dowel_mesh(&dowel_profile, 2.0 * j.length - 1.0);
+                placed.rotate_z(j.t[1].atan2(j.t[0]).to_degrees());
+                let c = j.p(sp, 0.0);
+                placed.translate([c[0], c[1], dowel_z0]);
+                assembly.push((placed, CONNECTOR));
+            }
+        }
         let mut plate = Mesh::default();
         for i in 0..n_dowels {
             plate.append(&pin, [0.0, i as f64 * (2.0 * dowel_r + 3.0), 0.0]);
@@ -1650,7 +1692,20 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         foot_x.len(),
     );
 
+    // picture (with glass) in the rebate
+    {
+        let q = quarter(inner, p.picture_width / 2.0, p.picture_height / 2.0, 0.0);
+        let t = (p.glass_thickness + p.picture_thickness).max(0.3);
+        let pic = build_mesh(&[Layer::prism(m.front, m.front + t, vec![full_ring(&q)])]);
+        assembly.push((pic, PICTURE));
+    }
+    // turn over: front facing up, as seen from the front
+    for (mesh, _) in &mut assembly {
+        mesh.flip_front_up();
+    }
+
     Ok(Design {
+        assembly,
         parts,
         warnings,
         info,
