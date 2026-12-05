@@ -7,6 +7,7 @@
 use crate::extrude::{build_mesh, Layer, P2};
 use crate::mesh::Mesh;
 use crate::params::*;
+use crate::tr;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 // ---------------------------------------------------------------------------
@@ -254,18 +255,18 @@ fn piece_contains(k0: usize, k1: usize, p: P2) -> bool {
     (q + 4 - k0 % 4) % 4 < k1 - k0
 }
 
-fn piece_name(k0: usize, k1: usize) -> &'static str {
+fn piece_name(k0: usize, k1: usize, l: Language) -> &'static str {
     // x points right in the rear view => left when seen from the front
     match (k0 % 4, k1 - k0) {
         (_, 4) => "",
-        (3, 2) => "left (front view)",
-        (1, 2) => "right (front view)",
-        (0, 2) => "top",
-        (2, 2) => "bottom",
-        (0, 1) => "top left (front view)",
-        (1, 1) => "top right (front view)",
-        (2, 1) => "bottom right (front view)",
-        _ => "bottom left (front view)",
+        (3, 2) => tr!(l, "left (front view)", "links (von vorne)"),
+        (1, 2) => tr!(l, "right (front view)", "rechts (von vorne)"),
+        (0, 2) => tr!(l, "top", "oben"),
+        (2, 2) => tr!(l, "bottom", "unten"),
+        (0, 1) => tr!(l, "top left (front view)", "oben links (von vorne)"),
+        (1, 1) => tr!(l, "top right (front view)", "oben rechts (von vorne)"),
+        (2, 1) => tr!(l, "bottom right (front view)", "unten rechts (von vorne)"),
+        _ => tr!(l, "bottom left (front view)", "unten links (von vorne)"),
     }
 }
 
@@ -574,31 +575,39 @@ impl Dims {
 }
 
 pub fn generate(p: &Params) -> Result<Design, String> {
+    let l = p.language;
     let mut warnings = Vec::new();
     let mut info = Vec::new();
 
     if p.picture_width < 30.0 || p.picture_height < 30.0 {
-        return Err("The picture must be at least 30 x 30 mm.".into());
+        return Err(tr!(l, "The picture must be at least 30 x 30 mm.", "Das Bild muss mindestens 30 x 30 mm gross sein.").into());
     }
     if p.overlap < 1.5 {
-        return Err("The picture overlap must be at least 1.5 mm.".into());
+        return Err(tr!(l, "The picture overlap must be at least 1.5 mm.", "Die Bildüberdeckung muss mindestens 1.5 mm betragen.").into());
     }
     if p.overlap > p.picture_width.min(p.picture_height) / 4.0 {
-        return Err("The picture overlap is too large for this picture size.".into());
+        return Err(tr!(l, "The picture overlap is too large for this picture size.", "Die Bildüberdeckung ist zu gross für dieses Bildformat.").into());
     }
     let rebate_width = p.frame_width - p.overlap - p.picture_clearance;
     if rebate_width < 13.0 {
-        return Err(format!(
-            "Frame too narrow: the frame width must be at least {:.1} mm \
-             (room for the turn button pegs behind the picture).",
-            13.0 + p.overlap + p.picture_clearance
+        let min = 13.0 + p.overlap + p.picture_clearance;
+        return Err(tr!(
+            l,
+            format!(
+                "Frame too narrow: the frame width must be at least {min:.1} mm \
+                 (room for the turn button pegs behind the picture)."
+            ),
+            format!(
+                "Rahmen zu schmal: Die Rahmenbreite muss mindestens {min:.1} mm betragen \
+                 (Platz für die Drehriegel-Zapfen hinter dem Bild)."
+            )
         ));
     }
     if p.front_wall < 1.2 || p.back_panel_thickness < 1.2 {
-        return Err("Front wall and back panel must be at least 1.2 mm thick.".into());
+        return Err(tr!(l, "Front wall and back panel must be at least 1.2 mm thick.", "Vorderwand und Rückwand müssen mindestens 1.2 mm dick sein.").into());
     }
     if p.tolerance < 0.0 || p.tolerance > 1.0 {
-        return Err("The tolerance must be between 0 and 1 mm.".into());
+        return Err(tr!(l, "The tolerance must be between 0 and 1 mm.", "Die Toleranz muss zwischen 0 und 1 mm liegen.").into());
     }
 
     let ar = p.picture_width / 2.0 + p.picture_clearance;
@@ -626,7 +635,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         Outline::Rect
     };
     if p.shape == FrameShape::Oval {
-        info.push("Oval frame: cut the picture (and glass) to an oval.".into());
+        info.push(tr!(l, "Oval frame: cut the picture (and glass) to an oval.", "Ovaler Rahmen: Bild (und Glas) oval zuschneiden.").into());
     }
 
     let mut front = p.front_wall;
@@ -641,8 +650,10 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     };
     if front + rebate_depth < hanger_depth {
         let new = hanger_depth - rebate_depth;
-        info.push(format!(
-            "Front wall increased to {new:.1} mm to make room for the hanger."
+        info.push(tr!(
+            l,
+            format!("Front wall increased to {new:.1} mm to make room for the hanger."),
+            format!("Vorderwand auf {new:.1} mm verstärkt, damit die Aufhängung Platz hat.")
         ));
         front = new;
     }
@@ -652,7 +663,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     let max_profile = (rebate_width - 4.0).min(depth - 1.0).max(0.0);
     let ps = p.profile_size.clamp(0.0, max_profile);
     if p.profile != Profile::Flat && ps + 1e-9 < p.profile_size {
-        warnings.push(format!("Profile size limited to {ps:.1} mm."));
+        warnings.push(tr!(l, format!("Profile size limited to {ps:.1} mm."), format!("Profilgrösse auf {ps:.1} mm begrenzt.")));
     }
     let profile: Vec<(f64, f64)> = match p.profile {
         Profile::Flat => vec![],
@@ -722,17 +733,20 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         }
     }
     let Some(split) = split else {
-        return Err(format!(
-            "The frame ({:.0} x {:.0} mm) is too large for the print bed even in 4 pieces.",
-            2.0 * ao,
-            2.0 * bo
+        let (w, h) = (2.0 * ao, 2.0 * bo);
+        return Err(tr!(
+            l,
+            format!("The frame ({w:.0} x {h:.0} mm) is too large for the print bed even in 4 pieces."),
+            format!("Der Rahmen ({w:.0} x {h:.0} mm) ist auch in 4 Teilen zu gross für das Druckbett.")
         ));
     };
     let cuts = cut_axes(split);
     if split.len() > 1 {
-        info.push(format!(
-            "The frame is split into {} pieces joined by dovetails.",
-            split.len()
+        let n = split.len();
+        info.push(tr!(
+            l,
+            format!("The frame is split into {n} pieces joined by dovetails."),
+            format!("Der Rahmen wird in {n} Teile mit Schwalbenschwanz-Verbindungen geteilt.")
         ));
     }
 
@@ -812,16 +826,22 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         }
         if ok {
             hangers = new;
-            info.push(format!(
-                "Hanger: {} x {} in the top rail.",
-                hangers.len(),
-                p.hanger.name()
+            let (n, name) = (hangers.len(), p.hanger.name(l));
+            info.push(tr!(
+                l,
+                format!("Hanger: {n} x {name} in the top rail."),
+                format!("Aufhängung: {n} x {name} in der oberen Leiste.")
             ));
         } else {
             warnings.push(
-                "The top rail is too narrow for the selected hanger – \
-                 please choose a wider frame. The hanger was omitted."
-                    .into(),
+                tr!(
+                    l,
+                    "The top rail is too narrow for the selected hanger – \
+                     please choose a wider frame. The hanger was omitted.",
+                    "Die obere Rahmenleiste ist zu schmal für die gewählte Aufhängung – \
+                     bitte Rahmen breiter wählen. Die Aufhängung wurde weggelassen."
+                )
+                .into(),
             );
         }
     }
@@ -834,6 +854,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         &hangers,
         &foot_x,
         foot_width,
+        l,
         &mut warnings,
     );
 
@@ -892,9 +913,10 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         let single = split.len() == 1;
         parts.push(Part {
             name: if single {
-                "Frame".to_string()
+                tr!(l, "Frame", "Rahmen").to_string()
             } else {
-                format!("Frame piece {} – {}", pi + 1, piece_name(k0, k1))
+                let (n, pos) = (pi + 1, piece_name(k0, k1, l));
+                tr!(l, format!("Frame piece {n} – {pos}"), format!("Rahmen Teil {n} – {pos}"))
             },
             file: if single {
                 "frame.stl".into()
@@ -930,17 +952,20 @@ pub fn generate(p: &Params) -> Result<Design, String> {
             break;
         }
     }
-    let bp_split = bp_split.ok_or("The back panel is too large for the print bed.")?;
+    let bp_split = bp_split.ok_or(tr!(l, "The back panel is too large for the print bed.", "Die Rückwand ist zu gross für das Druckbett."))?;
     for (pi, &(k0, k1)) in bp_split.iter().enumerate() {
         let rings = piece_rings(&bp_q, None, k0, k1, &bp_dovetails);
         let mut mesh = build_mesh(&[Layer::prism(0.0, p.back_panel_thickness, rings)]);
         mesh.center_on_bed();
         rotate_to_fit(p, &mut mesh);
         let (name, file) = if bp_split.len() == 1 {
-            ("Back panel".to_string(), "back_panel.stl".to_string())
+            (tr!(l, "Back panel", "Rückwand").to_string(), "back_panel.stl".to_string())
         } else {
             (
-                format!("Back panel piece {} – {}", pi + 1, piece_name(k0, k1)),
+                {
+                    let (n, pos) = (pi + 1, piece_name(k0, k1, l));
+                    tr!(l, format!("Back panel piece {n} – {pos}"), format!("Rückwand Teil {n} – {pos}"))
+                },
                 format!("back_panel_piece_{}.stl", pi + 1),
             )
         };
@@ -957,7 +982,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     }
     button_plate.center_on_bed();
     parts.push(Part {
-        name: format!("Turn buttons ({} pcs)", pegs.len()),
+        name: tr!(l, format!("Turn buttons ({} pcs)", pegs.len()), format!("Drehriegel ({} Stück)", pegs.len())),
         file: "turn_buttons.stl".into(),
         mesh: button_plate,
     });
@@ -973,7 +998,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         }
         plate.center_on_bed();
         parts.push(Part {
-            name: format!("Stand feet ({} pcs)", foot_x.len()),
+            name: tr!(l, format!("Stand feet ({} pcs)", foot_x.len()), format!("Standfüsse ({} Stück)", foot_x.len())),
             file: "stand_feet.stl".into(),
             mesh: plate,
         });
@@ -983,33 +1008,32 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     for part in &parts {
         let open = part.mesh.open_edges();
         if open > 0 || part.mesh.volume() <= 0.0 {
-            warnings.push(format!(
-                "Internal note: {} has {open} open edges – let your slicer repair it.",
-                part.name
+            let name = &part.name;
+            warnings.push(tr!(
+                l,
+                format!("Internal note: {name} has {open} open edges – let your slicer repair it."),
+                format!("Interner Hinweis: {name} hat {open} offene Kanten – bitte im Slicer reparieren lassen.")
             ));
         }
     }
 
     // ---------------- Info ----------------
+    let (ow, oh, dp, bt) = (2.0 * ao, 2.0 * bo, m.depth, BUTTON_THICKNESS + 0.3 + PEG_HEAD_H);
     info.insert(
         0,
-        format!(
-            "Outer size {:.1} x {:.1} mm, depth {:.1} mm (+{:.1} mm turn buttons)",
-            2.0 * ao,
-            2.0 * bo,
-            m.depth,
-            BUTTON_THICKNESS + 0.3 + PEG_HEAD_H
+        tr!(
+            l,
+            format!("Outer size {ow:.1} x {oh:.1} mm, depth {dp:.1} mm (+{bt:.1} mm turn buttons)"),
+            format!("Aussenmass {ow:.1} x {oh:.1} mm, Tiefe {dp:.1} mm (+{bt:.1} mm Drehriegel)")
         ),
     );
+    let (ww, wh, rw, rh) = (2.0 * aw, 2.0 * bw, 2.0 * ar, 2.0 * br);
     info.insert(
         1,
-        format!(
-            "Visible window {:.1} x {:.1} mm, rebate {:.1} x {:.1} x {:.1} mm",
-            2.0 * aw,
-            2.0 * bw,
-            2.0 * ar,
-            2.0 * br,
-            rebate_depth
+        tr!(
+            l,
+            format!("Visible window {ww:.1} x {wh:.1} mm, rebate {rw:.1} x {rh:.1} x {rebate_depth:.1} mm"),
+            format!("Sichtausschnitt {ww:.1} x {wh:.1} mm, Falz {rw:.1} x {rh:.1} x {rebate_depth:.1} mm")
         ),
     );
 
@@ -1049,6 +1073,7 @@ fn peg_positions(
     hangers: &[HangerFeature],
     foot_x: &[f64],
     foot_width: f64,
+    l: Language,
     warnings: &mut Vec<String>,
 ) -> Vec<P2> {
     let oval = matches!(m.inner, Outline::Ellipse);
@@ -1093,7 +1118,7 @@ fn peg_positions(
                 }
             }
             let Some(s) = found else {
-                warnings.push("A turn button could not be placed.".into());
+                warnings.push(tr!(l, "A turn button could not be placed.", "Ein Drehriegel konnte nicht platziert werden.").into());
                 continue;
             };
             let (u, t) = axis(k);
@@ -1132,23 +1157,33 @@ fn instructions(
     hangers: &[HangerFeature],
     feet: usize,
 ) -> String {
+    let l = p.language;
     let mut s = String::new();
-    s += "PICTURE FRAME – PRINTING AND ASSEMBLY INSTRUCTIONS\n";
-    s += "==================================================\n\n";
-    s += &format!(
-        "Picture: {:.0} x {:.0} mm   Shape: {}   Profile: {}\n",
+    s += tr!(
+        l,
+        "PICTURE FRAME – PRINTING AND ASSEMBLY INSTRUCTIONS\n\
+         ==================================================\n\n",
+        "BILDERRAHMEN – DRUCK- UND MONTAGEANLEITUNG\n\
+         ==========================================\n\n"
+    );
+    let (pw, ph, shape, profile) = (
         p.picture_width,
         p.picture_height,
-        p.shape.name(),
-        p.profile.name()
+        p.shape.name(l),
+        p.profile.name(l),
     );
-    s += &format!(
-        "Outer size: {:.1} x {:.1} mm, frame depth: {:.1} mm\n\n",
-        2.0 * m.ao,
-        2.0 * m.bo,
-        m.depth
+    s += &tr!(
+        l,
+        format!("Picture: {pw:.0} x {ph:.0} mm   Shape: {shape}   Profile: {profile}\n"),
+        format!("Bild: {pw:.0} x {ph:.0} mm   Form: {shape}   Profil: {profile}\n")
     );
-    s += "FILES\n";
+    let (ow, oh, dp) = (2.0 * m.ao, 2.0 * m.bo, m.depth);
+    s += &tr!(
+        l,
+        format!("Outer size: {ow:.1} x {oh:.1} mm, frame depth: {dp:.1} mm\n\n"),
+        format!("Aussenmass: {ow:.1} x {oh:.1} mm, Rahmentiefe: {dp:.1} mm\n\n")
+    );
+    s += tr!(l, "FILES\n", "DATEIEN\n");
     for part in parts {
         let (lo, hi) = part.mesh.bbox();
         s += &format!(
@@ -1160,75 +1195,144 @@ fn instructions(
             hi[2] - lo[2]
         );
     }
-    s += "\nPRINTING\n";
-    s += "  * All parts are already oriented for printing – no supports needed.\n";
-    s += "  * The frame lies face down on the bed (smooth front).\n";
-    s += "  * Recommended: PLA/PETG, 0.2 mm layer height, 3 perimeters, 15–20 % infill.\n";
-    s += "  * Turn buttons and pegs: at least 3 perimeters, 100 % infill for the pegs.\n";
+    s += tr!(
+        l,
+        "\nPRINTING\n\
+         \x20 * All parts are already oriented for printing – no supports needed.\n\
+         \x20 * The frame lies face down on the bed (smooth front).\n\
+         \x20 * Recommended: PLA/PETG, 0.2 mm layer height, 3 perimeters, 15–20 % infill.\n\
+         \x20 * Turn buttons and pegs: at least 3 perimeters, 100 % infill for the pegs.\n",
+        "\nDRUCKEN\n\
+         \x20 * Alle Teile sind bereits in Druckrichtung ausgerichtet – keine Stützen nötig.\n\
+         \x20 * Der Rahmen liegt mit der Sichtseite auf dem Bett (glatte Front).\n\
+         \x20 * Empfehlung: PLA/PETG, 0.2 mm Schichthöhe, 3 Perimeter, 15–20 % Infill.\n\
+         \x20 * Drehriegel und Zapfen: mindestens 3 Perimeter, 100 % Infill für die Zapfen.\n"
+    );
     if frame_pieces > 1 || bp_pieces > 1 {
-        s += &format!(
-            "  * Dovetail fit with {:.2} mm clearance. If too tight, increase the tolerance \
-             or enable elephant's-foot compensation in your slicer.\n",
-            p.tolerance
+        let t = p.tolerance;
+        s += &tr!(
+            l,
+            format!(
+                "  * Dovetail fit with {t:.2} mm clearance. If too tight, increase the tolerance \
+                 or enable elephant's-foot compensation in your slicer.\n"
+            ),
+            format!(
+                "  * Schwalbenschwanz-Passung mit {t:.2} mm Spiel. Bei zu strammem Sitz die \
+                 Toleranz erhöhen oder die Elefantenfuss-Kompensation im Slicer aktivieren.\n"
+            )
         );
     }
-    s += "\nASSEMBLY (no tools, no glue)\n";
+    s += tr!(
+        l,
+        "\nASSEMBLY (no tools, no glue)\n",
+        "\nZUSAMMENBAU (ohne Werkzeug, ohne Kleber)\n"
+    );
     let mut n = 1;
     if frame_pieces > 1 {
-        s += &format!(
-            "  {n}. Lay the frame pieces face down on a flat surface and push the dovetails \
-             together vertically from above.\n"
+        s += &tr!(
+            l,
+            format!(
+                "  {n}. Lay the frame pieces face down on a flat surface and push the dovetails \
+                 together vertically from above.\n"
+            ),
+            format!(
+                "  {n}. Rahmenteile mit der Sichtseite nach unten auf eine ebene Fläche legen und \
+                 die Schwalbenschwänze von oben senkrecht ineinanderschieben.\n"
+            )
         );
         n += 1;
     }
     if p.glass_thickness > 0.0 {
-        s += &format!(
-            "  {n}. Place the glass/acrylic ({:.0} x {:.0} mm, {:.1} mm) in the rebate.\n",
-            p.picture_width, p.picture_height, p.glass_thickness
+        let gt = p.glass_thickness;
+        s += &tr!(
+            l,
+            format!("  {n}. Place the glass/acrylic ({pw:.0} x {ph:.0} mm, {gt:.1} mm) in the rebate.\n"),
+            format!("  {n}. Glas/Acrylglas ({pw:.0} x {ph:.0} mm, {gt:.1} mm) in die Falz legen.\n")
         );
         n += 1;
     }
-    s += &format!("  {n}. Insert the picture face down.\n");
+    s += &tr!(
+        l,
+        format!("  {n}. Insert the picture face down.\n"),
+        format!("  {n}. Bild mit der Bildseite nach unten einlegen.\n")
+    );
     n += 1;
     if bp_pieces > 1 {
-        s += &format!(
-            "  {n}. Join the back panel pieces with their dovetails and lay them on the picture.\n"
+        s += &tr!(
+            l,
+            format!("  {n}. Join the back panel pieces with their dovetails and lay them on the picture.\n"),
+            format!("  {n}. Rückwandteile über die Schwalbenschwänze verbinden und auf das Bild legen.\n")
         );
     } else {
-        s += &format!("  {n}. Lay the back panel on the picture (flush with the back of the frame).\n");
+        s += &tr!(
+            l,
+            format!("  {n}. Lay the back panel on the picture (flush with the back of the frame).\n"),
+            format!("  {n}. Rückwand auf das Bild legen (bündig mit der Rahmenrückseite).\n")
+        );
     }
     n += 1;
-    s += &format!(
-        "  {n}. Press the {} turn buttons onto the slotted pegs until they snap in,\n\
-         \x20    then turn them over the back panel. Turn them back to open.\n",
-        pegs.len()
+    let np = pegs.len();
+    s += &tr!(
+        l,
+        format!(
+            "  {n}. Press the {np} turn buttons onto the slotted pegs until they snap in,\n\
+             \x20    then turn them over the back panel. Turn them back to open.\n"
+        ),
+        format!(
+            "  {n}. Die {np} Drehriegel mit dem Loch auf die geschlitzten Zapfen drücken, bis sie\n\
+             \x20    einrasten, und über die Rückwand drehen. Zum Öffnen einfach zurückdrehen.\n"
+        )
     );
     n += 1;
     if !hangers.is_empty() {
         let txt = match hangers[0] {
-            HangerFeature::Keyhole { .. } => {
+            HangerFeature::Keyhole { .. } => tr!(
+                l,
                 "Leave a nail or screw head (max. 7.5 mm head, max. 3.2 mm shank) \
                  protruding about 4 mm from the wall, insert it into the round opening \
-                 and pull the frame down."
-            }
-            HangerFeature::Sawtooth { .. } => {
+                 and pull the frame down.",
+                "Nagel- oder Schraubenkopf (max. 7.5 mm Kopf, max. 3.2 mm Schaft) \
+                 ca. 4 mm aus der Wand stehen lassen, in die runde Öffnung stecken \
+                 und den Rahmen nach unten ziehen."
+            ),
+            HangerFeature::Sawtooth { .. } => tr!(
+                l,
                 "Leave a nail protruding about 4–5 mm from the wall, guide the opening \
-                 over it and let it rest in one of the teeth (pick a tooth to level the frame)."
-            }
+                 over it and let it rest in one of the teeth (pick a tooth to level the frame).",
+                "Nagel ca. 4–5 mm aus der Wand stehen lassen, den Rahmen mit der Öffnung \
+                 darüberführen und in einer Zacke einrasten lassen (über die Zackenwahl \
+                 lässt sich der Rahmen ausrichten)."
+            ),
         };
+        let dist = m.ar;
         let more = if hangers.len() > 1 {
-            format!(" Two hanging points, {:.0} mm apart.", m.ar)
+            tr!(
+                l,
+                format!(" Two hanging points, {dist:.0} mm apart."),
+                format!(" Zwei Aufhängepunkte im Abstand von {dist:.0} mm.")
+            )
         } else {
             String::new()
         };
-        s += &format!("  {n}. Hanging: {txt}{more}\n");
+        s += &tr!(
+            l,
+            format!("  {n}. Hanging: {txt}{more}\n"),
+            format!("  {n}. Aufhängen: {txt}{more}\n")
+        );
         n += 1;
     }
     if feet > 0 {
-        s += &format!(
-            "  {n}. Standing: push the {} stand foot/feet onto the bottom rail from below \
-             (tilt {:.0}°).\n",
-            feet, p.tilt
+        let tilt = p.tilt;
+        s += &tr!(
+            l,
+            format!(
+                "  {n}. Standing: push the {feet} stand foot/feet onto the bottom rail from below \
+                 (tilt {tilt:.0}°).\n"
+            ),
+            format!(
+                "  {n}. Aufstellen: {feet} Standfuss/-füsse von unten auf die untere Rahmenleiste \
+                 stecken (Neigung {tilt:.0}°).\n"
+            )
         );
     }
     s
@@ -1260,6 +1364,18 @@ mod tests {
         let d = check(&Params::default());
         assert_eq!(d.parts[0].name, "Frame");
         assert!(d.warnings.is_empty(), "{:?}", d.warnings);
+    }
+
+    #[test]
+    fn german() {
+        let d = check(&Params {
+            language: Language::German,
+            stand: Stand::ClipOnFeet,
+            ..Params::default()
+        });
+        assert_eq!(d.parts[0].name, "Rahmen");
+        assert!(d.instructions.contains("ZUSAMMENBAU"));
+        assert!(d.info[0].starts_with("Aussenmass"));
     }
 
     #[test]

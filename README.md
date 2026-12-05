@@ -14,6 +14,7 @@ The frame assembles **without tools and without glue**.
 - **Automatic splitting**: if the frame is larger than the print bed, it is split into 2 or 4 pieces
   joined by dovetails (the back panel too)
 - 3D preview; exports all STL files plus assembly instructions and the configuration
+- **Languages**: English and German (user interface, messages and instructions); defaults to the system language
 
 ## Tool-free design
 
@@ -48,6 +49,7 @@ Without the user interface:
 picture-frame-generator default-config > frame.json        # create a configuration, then edit it
 picture-frame-generator export -c frame.json -o output/    # write the STL files
 picture-frame-generator export --width 130 --height 180    # defaults with a custom picture size
+picture-frame-generator export --language german          # German messages and instructions
 ```
 
 ## Output

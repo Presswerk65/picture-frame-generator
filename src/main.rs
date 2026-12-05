@@ -35,6 +35,9 @@ enum Command {
         /// Picture height in mm (overrides the configuration)
         #[arg(long)]
         height: Option<f64>,
+        /// Language of the messages and instructions (overrides the configuration)
+        #[arg(short, long, value_enum)]
+        language: Option<params::Language>,
     },
     /// Print the default configuration as JSON
     DefaultConfig,
@@ -60,6 +63,7 @@ fn main() {
             output,
             width,
             height,
+            language,
         } => {
             let mut p = match config {
                 Some(f) => {
@@ -79,6 +83,9 @@ fn main() {
             }
             if let Some(h) = height {
                 p.picture_height = h;
+            }
+            if let Some(l) = language {
+                p.language = l;
             }
             match design::generate(&p) {
                 Ok(d) => {

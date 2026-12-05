@@ -2,6 +2,49 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Language of the user interface, messages and instructions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+pub enum Language {
+    English,
+    German,
+}
+
+impl Language {
+    pub const ALL: [Language; 2] = [Language::English, Language::German];
+    pub fn name(self) -> &'static str {
+        match self {
+            Language::English => "English",
+            Language::German => "Deutsch",
+        }
+    }
+    /// German if the system locale is German, English otherwise.
+    pub fn from_system() -> Language {
+        let lang = std::env::var("LC_ALL")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var("LC_MESSAGES").ok().filter(|v| !v.is_empty()))
+            .or_else(|| std::env::var("LANG").ok())
+            .unwrap_or_default();
+        if lang.starts_with("de") {
+            Language::German
+        } else {
+            Language::English
+        }
+    }
+}
+
+/// Picks the text for the given language. Works for `&str` and `String`.
+#[macro_export]
+macro_rules! tr {
+    ($lang:expr, $en:expr, $de:expr) => {
+        if $lang == $crate::params::Language::German {
+            $de
+        } else {
+            $en
+        }
+    };
+}
+
 /// Outline shape of the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FrameShape {
@@ -18,12 +61,12 @@ impl FrameShape {
         FrameShape::Octagon,
         FrameShape::Oval,
     ];
-    pub fn name(self) -> &'static str {
+    pub fn name(self, l: Language) -> &'static str {
         match self {
-            FrameShape::Rectangle => "Rectangular",
-            FrameShape::Rounded => "Rounded corners",
-            FrameShape::Octagon => "Octagonal",
-            FrameShape::Oval => "Oval",
+            FrameShape::Rectangle => tr!(l, "Rectangular", "Rechteckig"),
+            FrameShape::Rounded => tr!(l, "Rounded corners", "Abgerundete Ecken"),
+            FrameShape::Octagon => tr!(l, "Octagonal", "Achteckig"),
+            FrameShape::Oval => tr!(l, "Oval", "Oval"),
         }
     }
 }
@@ -38,11 +81,11 @@ pub enum Profile {
 
 impl Profile {
     pub const ALL: [Profile; 3] = [Profile::Flat, Profile::Chamfer, Profile::Round];
-    pub fn name(self) -> &'static str {
+    pub fn name(self, l: Language) -> &'static str {
         match self {
-            Profile::Flat => "Flat (square)",
-            Profile::Chamfer => "45° chamfer",
-            Profile::Round => "Rounded",
+            Profile::Flat => tr!(l, "Flat (square)", "Flach (kantig)"),
+            Profile::Chamfer => tr!(l, "45° chamfer", "Fase 45°"),
+            Profile::Round => tr!(l, "Rounded", "Abgerundet"),
         }
     }
 }
@@ -56,11 +99,11 @@ pub enum Hanger {
 
 impl Hanger {
     pub const ALL: [Hanger; 3] = [Hanger::None, Hanger::Keyhole, Hanger::Sawtooth];
-    pub fn name(self) -> &'static str {
+    pub fn name(self, l: Language) -> &'static str {
         match self {
-            Hanger::None => "None",
-            Hanger::Keyhole => "Keyhole (integrated)",
-            Hanger::Sawtooth => "Sawtooth hanger (integrated)",
+            Hanger::None => tr!(l, "None", "Keine"),
+            Hanger::Keyhole => tr!(l, "Keyhole (integrated)", "Schlüsselloch (integriert)"),
+            Hanger::Sawtooth => tr!(l, "Sawtooth hanger (integrated)", "Zackenaufhänger (integriert)"),
         }
     }
 }
@@ -73,10 +116,10 @@ pub enum Stand {
 
 impl Stand {
     pub const ALL: [Stand; 2] = [Stand::None, Stand::ClipOnFeet];
-    pub fn name(self) -> &'static str {
+    pub fn name(self, l: Language) -> &'static str {
         match self {
-            Stand::None => "No stand",
-            Stand::ClipOnFeet => "Clip-on feet",
+            Stand::None => tr!(l, "No stand", "Kein Standfuss"),
+            Stand::ClipOnFeet => tr!(l, "Clip-on feet", "Steckfüsse (aufsteckbar)"),
         }
     }
 }
@@ -118,6 +161,9 @@ pub struct Params {
     pub bed_y: f64,
     /// Clearance of the dovetail joints
     pub tolerance: f64,
+
+    /// Language of messages and instructions
+    pub language: Language,
 }
 
 impl Default for Params {
@@ -143,6 +189,7 @@ impl Default for Params {
             bed_x: 220.0,
             bed_y: 220.0,
             tolerance: 0.15,
+            language: Language::English,
         }
     }
 }

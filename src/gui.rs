@@ -4,6 +4,7 @@ use crate::design::{self, Design};
 use crate::export;
 use crate::mesh::Mesh;
 use crate::params::*;
+use crate::tr;
 use eframe::egui::{self, Color32, Pos2, Sense, Stroke, Vec2};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Instant;
@@ -48,7 +49,10 @@ impl Default for App {
             .map(|h| format!("{h}/picture_frame_stl"))
             .unwrap_or_else(|_| "picture_frame_stl".into());
         App {
-            p: Params::default(),
+            p: Params {
+                language: Language::from_system(),
+                ..Params::default()
+            },
             result: None,
             result_params: None,
             job: None,
@@ -78,11 +82,20 @@ fn mm(ui: &mut egui::Ui, label: &str, v: &mut f64, range: std::ops::RangeInclusi
 
 impl App {
     fn parameter_ui(&mut self, ui: &mut egui::Ui) {
+        let l = self.p.language;
         let p = &mut self.p;
 
-        ui.heading("Picture");
+        ui.horizontal(|ui| {
+            ui.label("🌐");
+            for lang in Language::ALL {
+                ui.selectable_value(&mut p.language, lang, lang.name());
+            }
+        });
+        ui.separator();
+
+        ui.heading(tr!(l, "Picture", "Bild"));
         egui::Grid::new("picture").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label("Format");
+            ui.label(tr!(l, "Format", "Format"));
             egui::ComboBox::from_id_salt("format")
                 .selected_text(
                     FORMATS
@@ -92,7 +105,7 @@ impl App {
                                 || (f.2 == p.picture_width && f.1 == p.picture_height)
                         })
                         .map(|f| f.0)
-                        .unwrap_or("Custom"),
+                        .unwrap_or(tr!(l, "Custom", "Benutzerdefiniert")),
                 )
                 .show_ui(ui, |ui| {
                     for f in FORMATS {
@@ -109,90 +122,93 @@ impl App {
                     }
                 });
             ui.end_row();
-            mm(ui, "Width", &mut p.picture_width, 30.0..=1000.0, "Picture width (horizontal, as hung)");
-            mm(ui, "Height", &mut p.picture_height, 30.0..=1000.0, "Picture height (vertical, as hung)");
+            mm(ui, tr!(l, "Width", "Breite"), &mut p.picture_width, 30.0..=1000.0, tr!(l, "Picture width (horizontal, as hung)", "Bildbreite (horizontal, wie aufgehängt)"));
+            mm(ui, tr!(l, "Height", "Höhe"), &mut p.picture_height, 30.0..=1000.0, tr!(l, "Picture height (vertical, as hung)", "Bildhöhe (vertikal, wie aufgehängt)"));
             ui.label("");
-            if ui.button("⟲ Swap portrait/landscape").clicked() {
+            if ui.button(tr!(l, "⟲ Swap portrait/landscape", "⟲ Hoch-/Querformat tauschen")).clicked() {
                 std::mem::swap(&mut p.picture_width, &mut p.picture_height);
             }
             ui.end_row();
-            mm(ui, "Picture thickness", &mut p.picture_thickness, 0.0..=10.0, "Thickness of the photo/paper (incl. mat, if any)");
-            mm(ui, "Glass/acrylic", &mut p.glass_thickness, 0.0..=6.0, "Thickness of the glass or acrylic pane, 0 = none");
-            mm(ui, "Clearance", &mut p.picture_clearance, 0.0..=3.0, "Gap between picture edge and rebate (per side)");
+            mm(ui, tr!(l, "Picture thickness", "Bilddicke"), &mut p.picture_thickness, 0.0..=10.0, tr!(l, "Thickness of the photo/paper (incl. mat, if any)", "Dicke von Foto/Papier (evtl. inkl. Passepartout)"));
+            mm(ui, tr!(l, "Glass/acrylic", "Glas/Acryl"), &mut p.glass_thickness, 0.0..=6.0, tr!(l, "Thickness of the glass or acrylic pane, 0 = none", "Dicke der Glas- oder Acrylglasscheibe, 0 = ohne Scheibe"));
+            mm(ui, tr!(l, "Clearance", "Spiel ums Bild"), &mut p.picture_clearance, 0.0..=3.0, tr!(l, "Gap between picture edge and rebate (per side)", "Luft zwischen Bildkante und Falz (pro Seite)"));
         });
 
         ui.add_space(8.0);
-        ui.heading("Frame");
+        ui.heading(tr!(l, "Frame", "Rahmen"));
         egui::Grid::new("frame").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label("Shape");
+            ui.label(tr!(l, "Shape", "Form"));
             egui::ComboBox::from_id_salt("shape")
-                .selected_text(p.shape.name())
+                .selected_text(p.shape.name(l))
                 .show_ui(ui, |ui| {
                     for f in FrameShape::ALL {
-                        ui.selectable_value(&mut p.shape, f, f.name());
+                        ui.selectable_value(&mut p.shape, f, f.name(l));
                     }
                 });
             ui.end_row();
             if p.shape == FrameShape::Rounded {
-                mm(ui, "Corner radius", &mut p.corner_radius, 1.0..=200.0, "Radius of the outer corners");
+                mm(ui, tr!(l, "Corner radius", "Eckradius"), &mut p.corner_radius, 1.0..=200.0, tr!(l, "Radius of the outer corners", "Radius der äusseren Ecken"));
             }
-            ui.label("Profile");
+            ui.label(tr!(l, "Profile", "Profil"));
             egui::ComboBox::from_id_salt("profile")
-                .selected_text(p.profile.name())
+                .selected_text(p.profile.name(l))
                 .show_ui(ui, |ui| {
                     for f in Profile::ALL {
-                        ui.selectable_value(&mut p.profile, f, f.name());
+                        ui.selectable_value(&mut p.profile, f, f.name(l));
                     }
                 });
             ui.end_row();
             if p.profile != Profile::Flat {
-                mm(ui, "Profile size", &mut p.profile_size, 0.5..=15.0, "Size of the chamfer or rounding on the front outer edge");
+                mm(ui, tr!(l, "Profile size", "Profilgrösse"), &mut p.profile_size, 0.5..=15.0, tr!(l, "Size of the chamfer or rounding on the front outer edge", "Grösse der Fase bzw. Rundung an der vorderen Aussenkante"));
             }
-            mm(ui, "Frame width", &mut p.frame_width, 10.0..=120.0, "Visible width from the window edge to the outer edge");
-            mm(ui, "Picture overlap", &mut p.overlap, 1.5..=40.0, "How far the frame covers the picture at the front");
-            mm(ui, "Front wall", &mut p.front_wall, 1.2..=10.0, "Material thickness in front of the glass/picture");
-            mm(ui, "Inner chamfer", &mut p.inner_chamfer, 0.0..=5.0, "45° chamfer on the window edge, 0 = none");
-            mm(ui, "Back panel", &mut p.back_panel_thickness, 1.2..=6.0, "Thickness of the printed back panel");
+            mm(ui, tr!(l, "Frame width", "Rahmenbreite"), &mut p.frame_width, 10.0..=120.0, tr!(l, "Visible width from the window edge to the outer edge", "Sichtbare Breite von der Fensterkante bis zur Aussenkante"));
+            mm(ui, tr!(l, "Picture overlap", "Bildüberdeckung"), &mut p.overlap, 1.5..=40.0, tr!(l, "How far the frame covers the picture at the front", "Wie weit der Rahmen vorne über das Bild greift"));
+            mm(ui, tr!(l, "Front wall", "Vorderwand"), &mut p.front_wall, 1.2..=10.0, tr!(l, "Material thickness in front of the glass/picture", "Materialstärke vor dem Glas/Bild"));
+            mm(ui, tr!(l, "Inner chamfer", "Innenfase"), &mut p.inner_chamfer, 0.0..=5.0, tr!(l, "45° chamfer on the window edge, 0 = none", "45°-Fase an der Fensterkante, 0 = keine"));
+            mm(ui, tr!(l, "Back panel", "Rückwand"), &mut p.back_panel_thickness, 1.2..=6.0, tr!(l, "Thickness of the printed back panel", "Dicke der gedruckten Rückwand"));
         });
 
         ui.add_space(8.0);
-        ui.heading("Hanging & stand");
+        ui.heading(tr!(l, "Hanging & stand", "Aufhängung & Standfuss"));
         egui::Grid::new("hang").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label("Hanger");
+            ui.label(tr!(l, "Hanger", "Aufhängung"));
             egui::ComboBox::from_id_salt("hanger")
-                .selected_text(p.hanger.name())
+                .selected_text(p.hanger.name(l))
                 .show_ui(ui, |ui| {
                     for f in Hanger::ALL {
-                        ui.selectable_value(&mut p.hanger, f, f.name());
+                        ui.selectable_value(&mut p.hanger, f, f.name(l));
                     }
                 });
             ui.end_row();
-            ui.label("Stand");
+            ui.label(tr!(l, "Stand", "Standfuss"));
             egui::ComboBox::from_id_salt("stand")
-                .selected_text(p.stand.name())
+                .selected_text(p.stand.name(l))
                 .show_ui(ui, |ui| {
                     for f in Stand::ALL {
-                        ui.selectable_value(&mut p.stand, f, f.name());
+                        ui.selectable_value(&mut p.stand, f, f.name(l));
                     }
                 });
             ui.end_row();
             if p.stand != Stand::None {
-                ui.label("Tilt");
+                ui.label(tr!(l, "Tilt", "Neigung"));
                 ui.add(egui::Slider::new(&mut p.tilt, 5.0..=30.0).suffix("°"));
                 ui.end_row();
             }
         });
 
         ui.add_space(8.0);
-        ui.heading("3D printer");
+        ui.heading(tr!(l, "3D printer", "3D-Drucker"));
         egui::Grid::new("printer").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            mm(ui, "Bed X", &mut p.bed_x, 80.0..=1000.0, "Usable width of the print bed");
-            mm(ui, "Bed Y", &mut p.bed_y, 80.0..=1000.0, "Usable depth of the print bed");
-            mm(ui, "Joint tolerance", &mut p.tolerance, 0.0..=1.0, "Clearance of the dovetail joints");
+            mm(ui, tr!(l, "Bed X", "Druckbett X"), &mut p.bed_x, 80.0..=1000.0, tr!(l, "Usable width of the print bed", "Nutzbare Breite des Druckbetts"));
+            mm(ui, tr!(l, "Bed Y", "Druckbett Y"), &mut p.bed_y, 80.0..=1000.0, tr!(l, "Usable depth of the print bed", "Nutzbare Tiefe des Druckbetts"));
+            mm(ui, tr!(l, "Joint tolerance", "Passungsspiel"), &mut p.tolerance, 0.0..=1.0, tr!(l, "Clearance of the dovetail joints", "Spiel der Schwalbenschwanz-Steckverbindungen"));
         });
         ui.add_space(8.0);
-        if ui.button("Reset to defaults").clicked() {
-            *p = Params::default();
+        if ui.button(tr!(l, "Reset to defaults", "Standardwerte")).clicked() {
+            *p = Params {
+                language: l,
+                ..Params::default()
+            };
         }
     }
 
@@ -337,10 +353,14 @@ impl App {
         painter.text(
             rect.left_bottom() + Vec2::new(8.0, -8.0),
             egui::Align2::LEFT_BOTTOM,
-            format!(
-                "Drag: rotate   Scroll: zoom   (part shown in print orientation, generated in {:.0} ms)",
-                self.gen_ms
-            ),
+            {
+                let ms = self.gen_ms;
+                tr!(
+                    self.p.language,
+                    format!("Drag: rotate   Scroll: zoom   (part shown in print orientation, generated in {ms:.0} ms)"),
+                    format!("Ziehen: drehen   Mausrad: zoomen   (Teil in Druckposition, erzeugt in {ms:.0} ms)")
+                )
+            },
             egui::FontId::proportional(12.0),
             Color32::GRAY,
         );
@@ -362,22 +382,34 @@ impl eframe::App for App {
                 });
             });
 
+        let l = self.p.language;
         egui::TopBottomPanel::bottom("export").show(ctx, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label("Output folder:");
+                ui.label(tr!(l, "Output folder:", "Zielordner:"));
                 ui.add(egui::TextEdit::singleline(&mut self.output_dir).desired_width(420.0));
                 let ready = matches!(self.result, Some(Ok(_)))
                     && self.result_params.as_ref() == Some(&self.p);
                 if ui
-                    .add_enabled(ready, egui::Button::new("💾  Export STL files"))
+                    .add_enabled(ready, egui::Button::new(tr!(l, "💾  Export STL files", "💾  STL-Dateien exportieren")))
                     .clicked()
                 {
                     if let Some(Ok(d)) = &self.result {
                         self.status =
                             match export::export(d, &self.p, std::path::Path::new(&self.output_dir)) {
-                                Ok(f) => format!("{} files written to {}.", f.len(), self.output_dir),
-                                Err(e) => format!("Export failed: {e}"),
+                                Ok(f) => {
+                                    let (n, dir) = (f.len(), &self.output_dir);
+                                    tr!(
+                                        l,
+                                        format!("{n} files written to {dir}."),
+                                        format!("{n} Dateien nach {dir} geschrieben.")
+                                    )
+                                }
+                                Err(e) => tr!(
+                                    l,
+                                    format!("Export failed: {e}"),
+                                    format!("Export fehlgeschlagen: {e}")
+                                ),
                             };
                     }
                 }
