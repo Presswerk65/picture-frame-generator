@@ -205,6 +205,8 @@ pub struct Params {
     pub picture_width: f64,
     pub picture_height: f64,
     pub picture_thickness: f64,
+    /// Glass or acrylic pane in front of the picture
+    pub with_glass: bool,
     pub glass_thickness: f64,
     /// Clearance around the picture (per side)
     pub picture_clearance: f64,
@@ -247,12 +249,24 @@ pub struct Params {
     pub language: Language,
 }
 
+impl Params {
+    /// Effective glass thickness (0 without glass).
+    pub fn glass(&self) -> f64 {
+        if self.with_glass {
+            self.glass_thickness.max(0.0)
+        } else {
+            0.0
+        }
+    }
+}
+
 impl Default for Params {
     fn default() -> Self {
         Params {
             picture_width: 100.0,
             picture_height: 150.0,
             picture_thickness: 0.5,
+            with_glass: false,
             glass_thickness: 2.0,
             picture_clearance: 0.5,
             shape: FrameShape::Rectangle,

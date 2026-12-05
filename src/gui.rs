@@ -143,7 +143,17 @@ impl App {
             }
             ui.end_row();
             mm(ui, tr!(l, "Picture thickness", "Bilddicke"), &mut p.picture_thickness, 0.0..=10.0, tr!(l, "Thickness of the photo/paper (incl. mat, if any)", "Dicke von Foto/Papier (evtl. inkl. Passepartout)"));
-            mm(ui, tr!(l, "Glass/acrylic", "Glas/Acryl"), &mut p.glass_thickness, 0.0..=6.0, tr!(l, "Thickness of the glass or acrylic pane, 0 = none", "Dicke der Glas- oder Acrylglasscheibe, 0 = ohne Scheibe"));
+            ui.label("");
+            ui.checkbox(&mut p.with_glass, tr!(l, "With glass/acrylic", "Mit Glas/Acryl"))
+                .on_hover_text(tr!(
+                    l,
+                    "Glass or acrylic pane in front of the picture (makes the rebate deeper)",
+                    "Glas- oder Acrylglasscheibe vor dem Bild (macht die Falz tiefer)"
+                ));
+            ui.end_row();
+            if p.with_glass {
+                mm(ui, tr!(l, "Glass/acrylic", "Glas/Acryl"), &mut p.glass_thickness, 0.0..=6.0, tr!(l, "Thickness of the glass or acrylic pane", "Dicke der Glas- oder Acrylglasscheibe"));
+            }
             mm(ui, tr!(l, "Clearance", "Spiel ums Bild"), &mut p.picture_clearance, 0.0..=3.0, tr!(l, "Gap between picture edge and rebate (per side)", "Luft zwischen Bildkante und Falz (pro Seite)"));
         });
 

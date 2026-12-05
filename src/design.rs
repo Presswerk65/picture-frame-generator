@@ -1094,7 +1094,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     }
     // recessed turn buttons: the panel sits PEG_TOTAL below the back of the frame
     let recess = if p.back_fix == BackFix::RecessedButtons { PEG_TOTAL } else { 0.0 };
-    let rebate_depth = p.glass_thickness.max(0.0)
+    let rebate_depth = p.glass()
         + p.picture_thickness.max(0.0)
         + p.back_panel_thickness
         + 0.2
@@ -1165,7 +1165,12 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     };
 
     // ---------------- Joints ----------------
-    let key_depth = (m.depth - KEY_FRONT_SKIN).min(KEY_MAX_DEPTH);
+    // keep the key behind the front profile (full width there) if the frame is deep enough
+    let profile_top = m.profile.last().map_or(0.0, |x| x.0);
+    let mut key_depth = (m.depth - KEY_FRONT_SKIN.max(profile_top)).min(KEY_MAX_DEPTH);
+    if key_depth < 3.0 {
+        key_depth = (m.depth - KEY_FRONT_SKIN).min(KEY_MAX_DEPTH);
+    }
     let key_z = m.depth - key_depth;
     if p.joint == Joint::HiddenKey && key_depth < 2.5 {
         return Err(tr!(
@@ -2069,7 +2074,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     // picture (with glass) in the rebate
     {
         let q = quarter(inner, p.picture_width / 2.0, p.picture_height / 2.0, 0.0);
-        let t = (p.glass_thickness + p.picture_thickness).max(0.3);
+        let t = (p.glass() + p.picture_thickness).max(0.3);
         let pic = build_mesh(&[Layer::prism(m.front, m.front + t, vec![full_ring(&q)])]);
         assembly.push((pic, PICTURE));
     }
@@ -2391,8 +2396,8 @@ fn instructions(
             n += 1;
         }
     }
-    if p.glass_thickness > 0.0 {
-        let gt = p.glass_thickness;
+    if p.glass() > 0.0 {
+        let gt = p.glass();
         s += &tr!(
             l,
             format!("  {n}. Place the glass/acrylic ({pw:.0} x {ph:.0} mm, {gt:.1} mm) in the rebate.\n"),
@@ -2640,6 +2645,29 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn glass_option() {
+        let without = check(&Params::default());
+        assert!(!without.instructions.contains("glass/acrylic ("));
+        for joint in Joint::ALL {
+            for back_fix in BackFix::ALL {
+                let p = Params {
+                    with_glass: true,
+                    joint,
+                    back_fix,
+                    always_split: true,
+                    ..Params::default()
+                };
+                let d = check(&p);
+                assert!(d.warnings.is_empty(), "{joint:?} {back_fix:?}: {:?}", d.warnings);
+                assert!(d.instructions.contains("glass/acrylic ("));
+            }
+        }
+        // the glass makes the frame deeper
+        let with = check(&Params { with_glass: true, ..Params::default() });
+        assert!(with.info[0] != without.info[0]);
     }
 
     #[test]

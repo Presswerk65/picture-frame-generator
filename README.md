@@ -8,7 +8,8 @@ The frame assembles **without tools and without glue**.
 - **Picture size**: any size in mm or a preset format (9×13 cm up to A4), portrait or landscape
 - **Frame shape**: rectangular, rounded corners, octagonal, oval
 - **Front edge profile**: flat, 45° chamfer or rounded; optional chamfer on the window edge
-- Adjustable **frame width**, picture overlap, front wall, and glass, picture and back panel thickness
+- Adjustable **frame width**, picture overlap, front wall, picture and back panel thickness
+- Optional **glass/acrylic pane** (checkbox, off by default) with adjustable thickness
 - Selectable **back panel fixing**:
   - *Turn buttons (on top)*: snap onto pegs on the back, protrude 4.4 mm
   - *Turn buttons (recessed)*: the buttons sit in pockets, nothing protrudes (frame 4.4 mm deeper)
