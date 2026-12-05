@@ -19,6 +19,7 @@ The frame assembles **without tools and without glue**.
     faces, completely hidden and also aligning the pieces in depth (2, 4, 6 or 8 pieces)
 - **Automatic splitting**: if the frame is larger than the print bed it is split (long pieces may
   be placed diagonally on the bed); optionally the frame is always split, e.g. into four mitred bars
+- **Printer presets** for all Prusa and Bambu Lab printers (bed size can also be entered manually)
 - 3D preview; exports all STL files plus assembly instructions and the configuration
 - **Languages**: English and German (user interface, messages and instructions); defaults to the system language
 

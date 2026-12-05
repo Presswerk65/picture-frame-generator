@@ -67,6 +67,15 @@ impl Default for App {
     }
 }
 
+/// Display name of a printer preset in the selected language.
+fn printer_label(name: &'static str, l: Language) -> &'static str {
+    if name.starts_with("Generic") {
+        tr!(l, "Generic 220 x 220", "Generisch 220 x 220")
+    } else {
+        name
+    }
+}
+
 fn mm(ui: &mut egui::Ui, label: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, tip: &str) {
     ui.label(label).on_hover_text(tip);
     ui.add(
@@ -199,6 +208,31 @@ impl App {
         ui.add_space(8.0);
         ui.heading(tr!(l, "3D printer", "3D-Drucker"));
         egui::Grid::new("printer").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.label(tr!(l, "Printer", "Drucker"));
+            egui::ComboBox::from_id_salt("printer")
+                .selected_text({
+                    let matches = |f: &&(&str, f64, f64)| f.1 == p.bed_x && f.2 == p.bed_y;
+                    PRINTERS
+                        .iter()
+                        .filter(matches)
+                        .find(|f| f.0 == p.printer)
+                        .or_else(|| PRINTERS.iter().find(matches))
+                        .map(|f| printer_label(f.0, l))
+                        .unwrap_or(tr!(l, "Custom", "Benutzerdefiniert"))
+                })
+                .width(230.0)
+                .show_ui(ui, |ui| {
+                    for f in PRINTERS {
+                        let txt = format!("{}  ({:.0} × {:.0})", printer_label(f.0, l), f.1, f.2);
+                        let selected = f.0 == p.printer && f.1 == p.bed_x && f.2 == p.bed_y;
+                        if ui.selectable_label(selected, txt).clicked() {
+                            p.bed_x = f.1;
+                            p.bed_y = f.2;
+                            p.printer = f.0.to_string();
+                        }
+                    }
+                });
+            ui.end_row();
             mm(ui, tr!(l, "Bed X", "Druckbett X"), &mut p.bed_x, 80.0..=1000.0, tr!(l, "Usable width of the print bed", "Nutzbare Breite des Druckbetts"));
             mm(ui, tr!(l, "Bed Y", "Druckbett Y"), &mut p.bed_y, 80.0..=1000.0, tr!(l, "Usable depth of the print bed", "Nutzbare Tiefe des Druckbetts"));
             ui.label(tr!(l, "Joint type", "Verbindungsart")).on_hover_text(tr!(

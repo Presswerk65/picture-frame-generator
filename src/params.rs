@@ -189,6 +189,8 @@ pub struct Params {
     // Printer
     pub bed_x: f64,
     pub bed_y: f64,
+    /// Name of the selected printer preset (informational)
+    pub printer: String,
     /// Joint type of the frame pieces
     pub joint: Joint,
     /// Split the frame even if it would fit on the bed
@@ -222,6 +224,7 @@ impl Default for Params {
             tilt: 15.0,
             bed_x: 220.0,
             bed_y: 220.0,
+            printer: String::new(),
             joint: Joint::Dovetail,
             always_split: false,
             tolerance: 0.15,
@@ -240,4 +243,30 @@ pub const FORMATS: [(&str, f64, f64); 8] = [
     ("20 x 30 cm", 200.0, 300.0),
     ("A5", 148.0, 210.0),
     ("A4", 210.0, 297.0),
+];
+
+/// Print bed presets (name, usable X, usable Y in mm). For printers with several
+/// nozzles the area reachable by a single nozzle is used.
+pub const PRINTERS: [(&str, f64, f64); 21] = [
+    ("Prusa MINI / MINI+", 180.0, 180.0),
+    ("Prusa i3 MK3S / MK3S+", 250.0, 210.0),
+    ("Prusa MK3.5 / MK3.9", 250.0, 210.0),
+    ("Prusa MK4 / MK4S", 250.0, 210.0),
+    ("Prusa CORE One / CORE One+", 250.0, 220.0),
+    ("Prusa CORE One+ with INDX", 248.0, 205.0),
+    ("Prusa CORE One L", 300.0, 300.0),
+    ("Prusa XL", 360.0, 360.0),
+    ("Bambu Lab A1 mini", 180.0, 180.0),
+    ("Bambu Lab A1", 256.0, 256.0),
+    ("Bambu Lab P1P", 256.0, 256.0),
+    ("Bambu Lab P1S", 256.0, 256.0),
+    ("Bambu Lab P2S", 256.0, 256.0),
+    ("Bambu Lab P3C", 256.0, 256.0),
+    ("Bambu Lab X1 / X1C / X1E", 256.0, 256.0),
+    ("Bambu Lab X2D", 256.0, 256.0),
+    ("Bambu Lab H2D / H2D Pro", 325.0, 320.0),
+    ("Bambu Lab H2S", 340.0, 320.0),
+    ("Bambu Lab H2C", 305.0, 320.0),
+    ("Bambu Lab H3C", 330.0, 320.0),
+    ("Generic 220 x 220", 220.0, 220.0),
 ];
