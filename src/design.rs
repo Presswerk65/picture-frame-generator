@@ -47,6 +47,13 @@ const ST_OPENING_H: f64 = 11.0;
 const ST_TOOTH_H: f64 = 2.0;
 const ST_HEAD_ROOM: f64 = 3.5;
 
+/// Dowel pins
+const DOWEL_MAX_R: f64 = 2.0;
+const DOWEL_MIN_R: f64 = 1.25;
+const DOWEL_SKIN: f64 = 1.0;
+/// width of the flat top of the teardrop (short bridge)
+const DOWEL_CAP: f64 = 0.3;
+
 /// Hidden keys
 const KEY_MAX_DEPTH: f64 = 5.0;
 const KEY_FRONT_SKIN: f64 = 1.6;
@@ -280,6 +287,9 @@ struct JointGeo {
     head: f64,
     length: f64,
     clearance: f64,
+    /// dowel positions along the cut (only for dowel joints)
+    pins: [f64; 2],
+    n_pins: usize,
 }
 
 impl JointGeo {
@@ -311,6 +321,24 @@ impl JointGeo {
             self.p(self.s_c + self.neck / 2.0 + c, 0.0),
         ]
     }
+    /// Dowel holes of the piece starting at the cut (inside → outside).
+    fn dowel_start(&self, hw: f64) -> Vec<P2> {
+        let l = self.length + self.clearance;
+        let mut v = Vec::new();
+        for &s in &self.pins[..self.n_pins] {
+            v.extend([self.p(s - hw, 0.0), self.p(s - hw, l), self.p(s + hw, l), self.p(s + hw, 0.0)]);
+        }
+        v
+    }
+    /// Dowel holes of the piece ending at the cut (outside → inside).
+    fn dowel_end(&self, hw: f64) -> Vec<P2> {
+        let l = self.length + self.clearance;
+        let mut v = Vec::new();
+        for &s in self.pins[..self.n_pins].iter().rev() {
+            v.extend([self.p(s + hw, 0.0), self.p(s + hw, -l), self.p(s - hw, -l), self.p(s - hw, 0.0)]);
+        }
+        v
+    }
     /// Key socket of the piece ending at the cut (outside → inside).
     fn socket_end(&self) -> Vec<P2> {
         let c = self.clearance;
@@ -329,6 +357,8 @@ enum Edge {
     Plain,
     Dovetail,
     KeySocket,
+    /// dowel holes with the given half width
+    Dowel(f64),
 }
 
 /// Contours of piece `i` of a ring (outer/inner quarters) split at `cuts`.
@@ -355,13 +385,16 @@ fn piece_rings(
         Edge::Plain => {}
         Edge::Dovetail => ring.extend(jb.tab()),
         Edge::KeySocket => ring.extend(jb.socket_end()),
+        Edge::Dowel(hw) => ring.extend(jb.dowel_end(hw)),
     }
     match inner {
         Some(q) => ring.extend(rev(ring_arc(q, a, b))),
         None => ring.push([0.0, 0.0]),
     }
-    if edge != Edge::Plain {
-        ring.extend(ja.socket_start());
+    match edge {
+        Edge::Plain => {}
+        Edge::Dowel(hw) => ring.extend(ja.dowel_start(hw)),
+        _ => ring.extend(ja.socket_start()),
     }
     vec![ring]
 }
@@ -454,7 +487,7 @@ fn split_candidates(joint: Joint) -> Vec<Vec<Cut>> {
             vec![Axis(0), Axis(2)],
             vec![Axis(0), Axis(1), Axis(2), Axis(3)],
         ],
-        Joint::HiddenKey => {
+        Joint::HiddenKey | Joint::Dowel => {
             let m = vec![Mitre(0), Mitre(1), Mitre(2), Mitre(3)];
             let with = |extra: &[Cut]| {
                 let mut x = m.clone();
@@ -654,6 +687,29 @@ fn key_mesh(j: &JointGeo, thickness: f64) -> Mesh {
         },
         Layer::prism(KEY_CHAMFER, thickness, vec![shape(0.0)]),
     ])
+}
+
+/// Dowel pin lying on its flat side, with the same teardrop profile as the holes.
+/// Its top is trimmed a little so it does not touch the bridge of the hole.
+fn dowel_mesh(profile: &[(f64, f64)], length: f64) -> Mesh {
+    let z0 = profile[0].0;
+    let mut pts: Vec<(f64, f64)> = profile.to_vec();
+    let top = pts.last().unwrap().0 - 0.3;
+    pts.retain(|x| x.0 < top - 1e-6);
+    let (za, ha) = *pts.last().unwrap();
+    let (zb, hb) = profile[pts.len()];
+    pts.push((top, ha + (top - za) / (zb - za) * (hb - ha)));
+    let rect = |hw: f64| vec![[-length / 2.0, -hw], [length / 2.0, -hw], [length / 2.0, hw], [-length / 2.0, hw]];
+    let layers: Vec<Layer> = pts
+        .windows(2)
+        .map(|w| Layer {
+            z0: w[0].0 - z0,
+            z1: w[1].0 - z0,
+            rings0: vec![rect(w[0].1)],
+            rings1: vec![rect(w[1].1)],
+        })
+        .collect();
+    build_mesh(&layers)
 }
 
 /// Side profile of a clip-on foot (u = backwards, v = up).
@@ -944,6 +1000,45 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         )
         .into());
     }
+    // Dowel holes: teardrop profile (z, half width), printable without supports
+    let dowel_r = ((m.depth - 2.0 * DOWEL_SKIN - DOWEL_CAP) / (0.917 + 2f64.sqrt())).min(DOWEL_MAX_R);
+    if p.joint == Joint::Dowel && dowel_r < DOWEL_MIN_R {
+        return Err(tr!(
+            l,
+            "The frame is too thin for dowel pins – increase the front wall.",
+            "Der Rahmen ist zu dünn für Steckdübel – Vorderwand verstärken."
+        )
+        .into());
+    }
+    let dowel_profile: Vec<(f64, f64)> = {
+        let r = dowel_r;
+        let lo = DOWEL_SKIN + 0.917 * r;
+        let hi = m.depth - DOWEL_SKIN - 2f64.sqrt() * r + DOWEL_CAP;
+        let zc = (lo + hi) / 2.0;
+        let pb = (-0.917f64).asin();
+        let mut v: Vec<(f64, f64)> = (0..=6)
+            .map(|i| {
+                let phi = pb + (PI / 4.0 - pb) * i as f64 / 6.0;
+                (zc + r * phi.sin(), r * phi.cos())
+            })
+            .collect();
+        let (z45, hw45) = *v.last().unwrap();
+        v.push((z45 + hw45 - DOWEL_CAP, DOWEL_CAP));
+        v
+    };
+    let dowel_hw = |z: f64| -> f64 {
+        let v = &dowel_profile;
+        for w in v.windows(2) {
+            if z >= w[0].0 - 1e-9 && z <= w[1].0 + 1e-9 {
+                let t = (z - w[0].0) / (w[1].0 - w[0].0);
+                return w[0].1 + t * (w[1].1 - w[0].1);
+            }
+        }
+        0.0
+    };
+    let dowel_clear = p.tolerance / 2.0;
+    let (dowel_z0, dowel_z1) = (dowel_profile[0].0, dowel_profile.last().unwrap().0);
+
     let rebate_q = m.rebate_q();
     let joint_geo = |c: Cut| -> Result<JointGeo, String> {
         let (u, t) = cut_dirs(c);
@@ -969,6 +1064,8 @@ pub fn generate(p: &Params) -> Result<Design, String> {
                     head,
                     length: (head * 0.8).clamp(4.0, 10.0),
                     clearance: p.tolerance,
+                    pins: [0.0; 2],
+                    n_pins: 0,
                 })
             }
             Joint::HiddenKey => {
@@ -999,6 +1096,8 @@ pub fn generate(p: &Params) -> Result<Design, String> {
                             head,
                             length,
                             clearance: c + WALL,
+                            pins: [0.0; 2],
+                            n_pins: 0,
                         };
                         let pts: Vec<P2> = j.socket_start().into_iter().chain(j.socket_end()).collect();
                         let ok = pts
@@ -1017,13 +1116,76 @@ pub fn generate(p: &Params) -> Result<Design, String> {
                 )
                 .into())
             }
+            Joint::Dowel => {
+                let oq = m.outer_q(dowel_z0);
+                let s_out = s_of(&oq);
+                let outer_ring = vec![full_ring(&oq)];
+                let rebate_ring = vec![full_ring(&rebate_q)];
+                let hw = dowel_r + dowel_clear;
+                for length in [8.0, 6.5, 5.0] {
+                    // positions along the cut where a hole fits completely inside the material
+                    let fits_at = |s: f64| {
+                        let (a, d) = (hw + WALL, length + dowel_clear + WALL);
+                        let j = JointGeo {
+                            o,
+                            u,
+                            t,
+                            s_c: s,
+                            neck: 0.0,
+                            head: 0.0,
+                            length: 0.0,
+                            clearance: 0.0,
+                            pins: [0.0; 2],
+                            n_pins: 0,
+                        };
+                        [(-a, -d), (-a, 0.0), (-a, d), (a, -d), (a, 0.0), (a, d)]
+                            .iter()
+                            .map(|&(ds, dd)| j.p(s + ds, dd))
+                            .all(|q| contains(&outer_ring, q) && !contains(&rebate_ring, q))
+                    };
+                    let valid: Vec<f64> = (0..)
+                        .map(|i| s_in + 0.25 * i as f64)
+                        .take_while(|&s| s <= s_out)
+                        .filter(|&s| fits_at(s))
+                        .collect();
+                    let (Some(&lo), Some(&hi)) = (valid.first(), valid.last()) else {
+                        continue;
+                    };
+                    let span = hi - lo;
+                    let (pins, n_pins) = if span >= 2.0 * hw + 3.0 {
+                        let inset = (span * 0.2).min((span - 2.0 * hw - 3.0) / 2.0);
+                        ([lo + inset, hi - inset], 2)
+                    } else {
+                        ([(lo + hi) / 2.0, 0.0], 1)
+                    };
+                    return Ok(JointGeo {
+                        o,
+                        u,
+                        t,
+                        s_c: (lo + hi) / 2.0,
+                        neck: 0.0,
+                        head: span + 2.0 * hw,
+                        length,
+                        clearance: dowel_clear,
+                        pins,
+                        n_pins,
+                    });
+                }
+                Err(tr!(
+                    l,
+                    "The frame is too narrow for dowel pins – choose a wider frame.",
+                    "Der Rahmen ist zu schmal für Steckdübel – Rahmen breiter wählen."
+                )
+                .into())
+            }
         }
     };
-    let edge_type = |zm: f64| -> Edge {
+    let edge_type = |z: f64, zm: f64| -> Edge {
         match p.joint {
             Joint::Dovetail => Edge::Dovetail,
             Joint::HiddenKey if zm > key_z => Edge::KeySocket,
-            Joint::HiddenKey => Edge::Plain,
+            Joint::Dowel if zm > dowel_z0 && zm < dowel_z1 => Edge::Dowel(dowel_hw(z) + dowel_clear),
+            _ => Edge::Plain,
         }
     };
 
@@ -1038,7 +1200,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         let ok = (0..cuts.len().max(1)).all(|i| {
             fits(
                 p,
-                &piece_rings(&outer_q_back, Some(&rebate_q), &cuts, &joints, i, edge_type(m.depth)),
+                &piece_rings(&outer_q_back, Some(&rebate_q), &cuts, &joints, i, edge_type(m.depth, m.depth)),
             )
         });
         if ok {
@@ -1048,12 +1210,12 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     }
     let Some((cuts, joints)) = split else {
         let (w, h) = (2.0 * ao, 2.0 * bo);
-        let n = if p.joint == Joint::HiddenKey { 8 } else { 4 };
+        let n = if p.joint == Joint::Dovetail { 4 } else { 8 };
         let hint = if p.joint == Joint::Dovetail {
             tr!(
                 l,
-                " Tip: the hidden key joint (45° mitre) allows up to 8 pieces.",
-                " Tipp: Die unsichtbare Steckverbindung (45° Gehrung) erlaubt bis zu 8 Teile."
+                " Tip: the 45° mitre joints allow up to 8 pieces.",
+                " Tipp: Die Verbindungen mit 45° Gehrung erlauben bis zu 8 Teile."
             )
         } else {
             ""
@@ -1083,6 +1245,14 @@ pub fn generate(p: &Params) -> Result<Design, String> {
                     cuts.len()
                 )
             ),
+            Joint::Dowel => {
+                let pins: usize = joints.iter().map(|j| j.n_pins).sum();
+                tr!(
+                    l,
+                    format!("The frame is split into {n_pieces} pieces (45° mitres) joined by {pins} dowel pins."),
+                    format!("Der Rahmen wird in {n_pieces} Teile (45° Gehrung) mit {pins} Steckdübeln geteilt.")
+                )
+            }
         });
     }
     let axis_cut = |k: usize| cuts.contains(&Cut::Axis(k));
@@ -1190,8 +1360,10 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         if let Cut::Axis(k) = c {
             blocked_axis[*k] = Some(j.length + j.clearance + 9.0);
         }
-        let r = ((j.head / 2.0).powi(2) + j.length.powi(2)).sqrt() + j.clearance;
-        blocked_circles.push((j.center(), r + PEG_HEAD_R + 1.5));
+        if p.joint != Joint::Dowel {
+            let r = ((j.head / 2.0).powi(2) + j.length.powi(2)).sqrt() + j.clearance;
+            blocked_circles.push((j.center(), r + PEG_HEAD_R + 1.5));
+        }
     }
     let pegs = peg_positions(
         &m,
@@ -1213,6 +1385,9 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     zs.extend(m.profile.iter().map(|x| x.0));
     if p.joint == Joint::HiddenKey && !cuts.is_empty() {
         zs.push(key_z);
+    }
+    if p.joint == Joint::Dowel && !cuts.is_empty() {
+        zs.extend(dowel_profile.iter().map(|x| x.0));
     }
     for pi in 0..n_pieces {
         let reference = piece_rings(&outer_q_back, Some(&rebate_q), &cuts, &joints, pi, Edge::Plain);
@@ -1236,7 +1411,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
             } else {
                 m.rebate_q()
             };
-            let mut rs = piece_rings(&oq, Some(&iq), &cuts, &joints, pi, edge_type(zm));
+            let mut rs = piece_rings(&oq, Some(&iq), &cuts, &joints, pi, edge_type(z, zm));
             for h in &my_hangers {
                 if let Some(r) = h.ring(m.depth, z, zm) {
                     rs.push(rev(r));
@@ -1298,6 +1473,8 @@ pub fn generate(p: &Params) -> Result<Design, String> {
             head,
             length: (head * 0.7).min(9.0),
             clearance: p.tolerance,
+            pins: [0.0; 2],
+            n_pins: 0,
         }
     };
     let mut bp_split = None;
@@ -1379,6 +1556,31 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         });
     }
 
+    // ---------------- Dowel pins ----------------
+    let n_dowels: usize = if p.joint == Joint::Dowel {
+        joints.iter().map(|j| j.n_pins).sum()
+    } else {
+        0
+    };
+    if n_dowels > 0 {
+        let length = joints.iter().map(|j| j.length).fold(f64::INFINITY, f64::min);
+        let pin = dowel_mesh(&dowel_profile, 2.0 * length - 1.0);
+        let mut plate = Mesh::default();
+        for i in 0..n_dowels {
+            plate.append(&pin, [0.0, i as f64 * (2.0 * dowel_r + 3.0), 0.0]);
+        }
+        plate.center_on_bed();
+        parts.push(Part {
+            name: tr!(
+                l,
+                format!("Dowel pins ({n_dowels} pcs)"),
+                format!("Steckdübel ({n_dowels} Stück)")
+            ),
+            file: "dowel_pins.stl".into(),
+            mesh: plate,
+        });
+    }
+
     // ---------------- Feet ----------------
     if !foot_x.is_empty() {
         let rings = foot_profile(m.depth, p.tilt.clamp(0.0, 35.0), 2.0 * m.bo);
@@ -1442,7 +1644,8 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         &pegs,
         n_pieces,
         bp_pieces,
-        cuts.len(),
+        if p.joint == Joint::HiddenKey { cuts.len() } else { 0 },
+        n_dowels,
         &hangers,
         foot_x.len(),
     );
@@ -1567,6 +1770,7 @@ fn instructions(
     frame_pieces: usize,
     bp_pieces: usize,
     n_keys: usize,
+    n_dowels: usize,
     hangers: &[HangerFeature],
     feet: usize,
 ) -> String {
@@ -1642,6 +1846,15 @@ fn instructions(
             "  * Steckkeile: 100 % Infill für maximale Festigkeit.\n"
         );
     }
+    if n_dowels > 0 {
+        s += tr!(
+            l,
+            "  * Dowel pins: 100 % infill. The holes have a teardrop profile so they print without \
+             supports.\n",
+            "  * Steckdübel: 100 % Infill. Die Bohrungen haben ein Tropfenprofil und drucken ohne \
+             Stützen.\n"
+        );
+    }
     s += tr!(
         l,
         "\nASSEMBLY (no tools, no glue)\n",
@@ -1649,7 +1862,27 @@ fn instructions(
     );
     let mut n = 1;
     if frame_pieces > 1 {
-        if n_keys > 0 && p.joint == Joint::HiddenKey {
+        if n_dowels > 0 {
+            s += &tr!(
+                l,
+                format!(
+                    "  {n}. Push the {n_dowels} dowel pins halfway into the holes in the mitre faces \
+                     (pointed side towards the back of the frame).\n\
+                     \x20 {}. Lay the frame pieces face down on a flat surface and push them together \
+                     at the 45° mitres until the joints are closed. The pins are completely hidden.\n",
+                    n + 1
+                ),
+                format!(
+                    "  {n}. Die {n_dowels} Steckdübel zur Hälfte in die Bohrungen der Gehrungsflächen \
+                     stecken (spitze Seite zur Rahmenrückseite).\n\
+                     \x20 {}. Rahmenteile mit der Sichtseite nach unten auf eine ebene Fläche legen und \
+                     an den 45°-Gehrungen zusammenschieben, bis die Fugen geschlossen sind. Die Dübel \
+                     sind vollständig verdeckt.\n",
+                    n + 1
+                )
+            );
+            n += 2;
+        } else if n_keys > 0 && p.joint == Joint::HiddenKey {
             s += &tr!(
                 l,
                 format!(
@@ -1866,21 +2099,23 @@ mod tests {
     }
 
     #[test]
-    fn mitred_keys() {
-        for shape in FrameShape::ALL {
-            for profile in Profile::ALL {
-                for hanger in Hanger::ALL {
-                    let p = Params {
-                        shape,
-                        profile,
-                        hanger,
-                        joint: Joint::HiddenKey,
-                        always_split: true,
-                        ..Params::default()
-                    };
-                    let d = check(&p);
-                    assert!(frame_pieces(&d) >= 2, "{shape:?}");
-                    assert!(d.parts.iter().any(|x| x.file == "hidden_keys.stl"));
+    fn mitred_joints() {
+        for (joint, file) in [(Joint::HiddenKey, "hidden_keys.stl"), (Joint::Dowel, "dowel_pins.stl")] {
+            for shape in FrameShape::ALL {
+                for profile in Profile::ALL {
+                    for hanger in Hanger::ALL {
+                        let p = Params {
+                            shape,
+                            profile,
+                            hanger,
+                            joint,
+                            always_split: true,
+                            ..Params::default()
+                        };
+                        let d = check(&p);
+                        assert!(frame_pieces(&d) >= 2, "{shape:?}");
+                        assert!(d.parts.iter().any(|x| x.file == file), "{joint:?} {shape:?}");
+                    }
                 }
             }
         }
@@ -1888,14 +2123,16 @@ mod tests {
 
     #[test]
     fn mitred_large_needs_more_pieces() {
-        let p = Params {
-            picture_width: 297.0,
-            picture_height: 420.0,
-            joint: Joint::HiddenKey,
-            ..Params::default()
-        };
-        let d = check(&p);
-        assert!(frame_pieces(&d) >= 6);
+        for joint in [Joint::HiddenKey, Joint::Dowel] {
+            let p = Params {
+                picture_width: 297.0,
+                picture_height: 420.0,
+                joint,
+                ..Params::default()
+            };
+            let d = check(&p);
+            assert!(frame_pieces(&d) >= 6);
+        }
     }
 }
 

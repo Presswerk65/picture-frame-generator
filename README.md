@@ -15,6 +15,8 @@ The frame assembles **without tools and without glue**.
   - *Dovetail*: pieces are joined at the centre of the sides (2 or 4 pieces)
   - *Hidden key, 45° mitre*: corners are mitred like a classic wooden frame and joined by
     bow-tie keys pressed in from the back, invisible from the front (2, 4, 6 or 8 pieces)
+  - *Separate dowel pins, 45° mitre*: mitred corners joined by printed dowel pins inside the mitre
+    faces, completely hidden and also aligning the pieces in depth (2, 4, 6 or 8 pieces)
 - **Automatic splitting**: if the frame is larger than the print bed it is split (long pieces may
   be placed diagonally on the bed); optionally the frame is always split, e.g. into four mitred bars
 - 3D preview; exports all STL files plus assembly instructions and the configuration
@@ -26,7 +28,8 @@ The frame assembles **without tools and without glue**.
 |---|---|
 | Frame | printed face down; rebate for glass, picture and back panel |
 | Frame pieces (dovetail) | dovetail joints pushed together vertically; glass and back panel also keep the pieces aligned |
-| Frame pieces (mitre) | 45° mitres; a printed bow-tie key is pressed into a recess spanning the joint on the back and locks both pieces; the recess does not reach the front |
+| Frame pieces (mitre, dowels) | 45° mitres; printed dowel pins sit in holes perpendicular to the mitre faces; the holes have a teardrop profile (45° roof) so they print without supports |
+| Frame pieces (mitre, key) | 45° mitres; a printed bow-tie key is pressed into a recess spanning the joint on the back and locks both pieces; the recess does not reach the front |
 | Back panel | sits flush in the rebate |
 | Turn buttons | pressed onto slotted snap pegs on the back of the frame; they click into place and turn over the back panel |
 | Hanger | keyhole or sawtooth slot built into the frame, with a pocket for the nail head |
@@ -64,7 +67,8 @@ picture-frame-generator export --language german          # German messages and 
 | `frame.stl` or `frame_piece_N.stl` | frame (split if necessary) |
 | `back_panel.stl` or `back_panel_piece_N.stl` | back panel |
 | `turn_buttons.stl` | all turn buttons on one plate |
-| `hidden_keys.stl` | bow-tie keys (mitre joint only) |
+| `hidden_keys.stl` | bow-tie keys (key joint only) |
+| `dowel_pins.stl` | dowel pins (dowel joint only) |
 | `stand_feet.stl` | stand feet (if selected) |
 | `instructions.txt` | printing and assembly instructions |
 | `config.json` | parameters used |

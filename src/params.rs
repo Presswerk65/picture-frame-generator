@@ -131,10 +131,12 @@ pub enum Joint {
     Dovetail,
     /// 45° mitred corners with hidden bow-tie keys inserted from the back
     HiddenKey,
+    /// 45° mitred corners with separate dowel pins inside the mitre faces
+    Dowel,
 }
 
 impl Joint {
-    pub const ALL: [Joint; 2] = [Joint::Dovetail, Joint::HiddenKey];
+    pub const ALL: [Joint; 3] = [Joint::Dovetail, Joint::HiddenKey, Joint::Dowel];
     pub fn name(self, l: Language) -> &'static str {
         match self {
             Joint::Dovetail => tr!(l, "Dovetail (side centres)", "Schwalbenschwanz (Seitenmitte)"),
@@ -142,6 +144,11 @@ impl Joint {
                 l,
                 "Hidden key, 45° mitre",
                 "Unsichtbare Steckverbindung, 45° Gehrung"
+            ),
+            Joint::Dowel => tr!(
+                l,
+                "Separate dowel pins, 45° mitre",
+                "Separate Steckdübel, 45° Gehrung"
             ),
         }
     }
