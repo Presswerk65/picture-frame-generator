@@ -739,6 +739,12 @@ fn dowel_mesh(profile: &[(f64, f64)], length: f64) -> Mesh {
     build_mesh(&layers)
 }
 
+/// Height of the bottom of the frame slot above the table (side profile of a foot).
+fn foot_slot_height(frame_depth: f64, tilt_deg: f64) -> f64 {
+    let hw = frame_depth / 2.0 + 0.2;
+    (hw * tilt_deg.to_radians().sin() + 2.0).max(4.0)
+}
+
 /// Side profile of a clip-on foot (u = backwards, v = up).
 fn foot_profile(frame_depth: f64, tilt_deg: f64, frame_height: f64) -> Vec<Vec<P2>> {
     use geo::{BooleanOps, Coord, LineString, MultiPolygon, Polygon};
@@ -746,7 +752,7 @@ fn foot_profile(frame_depth: f64, tilt_deg: f64, frame_height: f64) -> Vec<Vec<P
     let hw = frame_depth / 2.0 + 0.2;
     let wt = 3.0;
     let ds = 10.0;
-    let hb = (hw * th.sin() + 2.0).max(4.0);
+    let hb = foot_slot_height(frame_depth, tilt_deg);
     let e = [th.sin(), th.cos()];
     let n = [th.cos(), -th.sin()];
     let rect = |a0: f64, a1: f64, b0: f64, b1: f64| -> Polygon<f64> {
@@ -1969,6 +1975,24 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     if !foot_x.is_empty() {
         let rings = foot_profile(m.depth, p.tilt.clamp(0.0, 35.0), 2.0 * m.bo);
         let foot = build_mesh(&[Layer::prism(0.0, foot_width, rings)]);
+        // assembly: profile (u backwards, v up) -> frame (slot axis = +y, across = +z)
+        {
+            let tilt = p.tilt.clamp(0.0, 35.0);
+            let th = tilt.to_radians();
+            let hb = foot_slot_height(m.depth, tilt);
+            let (e, n) = ([th.sin(), th.cos()], [th.cos(), -th.sin()]);
+            for &fx in &foot_x {
+                let mut f = foot.clone();
+                for v in &mut f.vertices {
+                    let (du, dv) = (v[0], v[1] - hb);
+                    let a = du * e[0] + dv * e[1];
+                    let b = du * n[0] + dv * n[1];
+                    // x mirrored to keep the orientation of the triangles
+                    *v = [fx - (v[2] - foot_width / 2.0), -m.bo + a, m.depth / 2.0 + b];
+                }
+                assembly.push((f, HARDWARE));
+            }
+        }
         let (lo, hi) = foot.bbox();
         let mut plate = Mesh::default();
         for i in 0..foot_x.len() {
@@ -2543,6 +2567,9 @@ mod tests {
         assert_eq!(d.parts[0].name, "Rahmen");
         assert!(d.instructions.contains("ZUSAMMENBAU"));
         assert!(d.info[0].starts_with("Aussenmass"));
+        // the clip-on feet are part of the assembly view (snap tabs: no other hardware)
+        let feet = d.assembly.iter().filter(|(_, c)| *c == HARDWARE).count();
+        assert_eq!(feet, 2);
     }
 
     #[test]

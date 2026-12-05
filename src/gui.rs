@@ -40,6 +40,7 @@ struct App {
     pitch: f32,
     zoom: f32,
     show_assembly: bool,
+    preview_tex: Option<egui::TextureHandle>,
     output_dir: String,
     status: String,
 }
@@ -63,6 +64,7 @@ impl Default for App {
             pitch: 0.9,
             zoom: 1.0,
             show_assembly: false,
+            preview_tex: None,
             output_dir,
             status: String::new(),
         }
@@ -391,22 +393,30 @@ impl App {
             let n = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt();
             [l[0] / n, l[1] / n, l[2] / n]
         };
-        // (depth, screen points, colour)
-        let mut tris: Vec<(f32, [Pos2; 3], Color32)> = Vec::new();
-        let max_edge2 = (diag as f32 / 25.0).powi(2);
+        // software rasteriser with z-buffer (pixel resolution)
+        let ppp = ui.ctx().pixels_per_point();
+        let (w, h) = (
+            ((rect.width() * ppp) as usize).max(1),
+            ((rect.height() * ppp) as usize).max(1),
+        );
+        let mut img = vec![Color32::TRANSPARENT; w * h];
+        let mut zbuf = vec![f32::INFINITY; w * h];
+        let to_px = |v: [f32; 3]| -> [f32; 3] {
+            let p = to_screen(v);
+            [(p.x - rect.left()) * ppp, (p.y - rect.top()) * ppp, v[2]]
+        };
         for (mesh, base_col) in items {
             let tv: Vec<[f32; 3]> = mesh.vertices.iter().map(|&v| xf(v)).collect();
+            let pv: Vec<[f32; 3]> = tv.iter().map(|&v| to_px(v)).collect();
             for t in &mesh.triangles {
-                let a = tv[t[0] as usize];
-                let b = tv[t[1] as usize];
-                let cc = tv[t[2] as usize];
+                let (a, b, cc) = (tv[t[0] as usize], tv[t[1] as usize], tv[t[2] as usize]);
                 let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-                let w = [cc[0] - a[0], cc[1] - a[1], cc[2] - a[2]];
+                let wv = [cc[0] - a[0], cc[1] - a[1], cc[2] - a[2]];
                 // the view space (right, up, depth) is left-handed
                 let n = [
-                    -(u[1] * w[2] - u[2] * w[1]),
-                    -(u[2] * w[0] - u[0] * w[2]),
-                    -(u[0] * w[1] - u[1] * w[0]),
+                    -(u[1] * wv[2] - u[2] * wv[1]),
+                    -(u[2] * wv[0] - u[0] * wv[2]),
+                    -(u[0] * wv[1] - u[1] * wv[0]),
                 ];
                 let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
                 if len < 1e-12 {
@@ -423,48 +433,59 @@ impl App {
                     (base_col[1] as f32 * shade) as u8,
                     (base_col[2] as f32 * shade) as u8,
                 );
-                // split long triangles so the depth sort works across parts
-                let mut stack = vec![(a, b, cc, 0u8)];
-                while let Some((a, b, cc, lvl)) = stack.pop() {
-                    let d2 = |p: [f32; 3], q: [f32; 3]| {
-                        (p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2) + (p[2] - q[2]).powi(2)
-                    };
-                    let (ab, bc, ca) = (d2(a, b), d2(b, cc), d2(cc, a));
-                    let longest = ab.max(bc).max(ca);
-                    if lvl < 8 && longest > max_edge2 {
-                        let mid = |p: [f32; 3], q: [f32; 3]| {
-                            [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0, (p[2] + q[2]) / 2.0]
-                        };
-                        if longest == ab {
-                            let m = mid(a, b);
-                            stack.push((a, m, cc, lvl + 1));
-                            stack.push((m, b, cc, lvl + 1));
-                        } else if longest == bc {
-                            let m = mid(b, cc);
-                            stack.push((a, b, m, lvl + 1));
-                            stack.push((a, m, cc, lvl + 1));
-                        } else {
-                            let m = mid(cc, a);
-                            stack.push((a, b, m, lvl + 1));
-                            stack.push((m, b, cc, lvl + 1));
+                let (p0, p1, p2) = (pv[t[0] as usize], pv[t[1] as usize], pv[t[2] as usize]);
+                let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
+                if area.abs() < 1e-9 {
+                    continue;
+                }
+                let x0 = p0[0].min(p1[0]).min(p2[0]).floor().max(0.0) as usize;
+                let x1 = (p0[0].max(p1[0]).max(p2[0]).ceil() as isize).min(w as isize - 1);
+                let y0 = p0[1].min(p1[1]).min(p2[1]).floor().max(0.0) as usize;
+                let y1 = (p0[1].max(p1[1]).max(p2[1]).ceil() as isize).min(h as isize - 1);
+                if x1 < 0 || y1 < 0 {
+                    continue;
+                }
+                let edge = |a: [f32; 3], b: [f32; 3], x: f32, y: f32| {
+                    (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])
+                };
+                for y in y0..=y1 as usize {
+                    let py = y as f32 + 0.5;
+                    for x in x0..=x1 as usize {
+                        let px = x as f32 + 0.5;
+                        let w0 = edge(p1, p2, px, py) / area;
+                        let w1 = edge(p2, p0, px, py) / area;
+                        let w2 = 1.0 - w0 - w1;
+                        if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                            continue;
                         }
-                        continue;
+                        let z = w0 * p0[2] + w1 * p1[2] + w2 * p2[2];
+                        let i = y * w + x;
+                        if z < zbuf[i] {
+                            zbuf[i] = z;
+                            img[i] = col;
+                        }
                     }
-                    let depth = (a[2] + b[2] + cc[2]) / 3.0;
-                    tris.push((depth, [to_screen(a), to_screen(b), to_screen(cc)], col));
                 }
             }
         }
-        tris.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-        let mut m = egui::Mesh::default();
-        for (_, pts, col) in tris {
-            let base = m.vertices.len() as u32;
-            for p in pts {
-                m.colored_vertex(p, col);
+        let image = egui::ColorImage::new([w, h], img);
+        let tex = match &mut self.preview_tex {
+            Some(t) => {
+                t.set(image, egui::TextureOptions::LINEAR);
+                t
             }
-            m.add_triangle(base, base + 1, base + 2);
-        }
-        painter.add(egui::Shape::mesh(m));
+            None => self.preview_tex.insert(ui.ctx().load_texture(
+                "preview",
+                image,
+                egui::TextureOptions::LINEAR,
+            )),
+        };
+        painter.image(
+            tex.id(),
+            rect,
+            egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
         painter.text(
             rect.left_bottom() + Vec2::new(8.0, -8.0),
             egui::Align2::LEFT_BOTTOM,
