@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] – 2026-12-05
 
 ### Added
 - Front texture: a pattern (waves, grooves, knurl, weave, honeycomb, bricks, dimples, hammered, wood grain, stucco) or an own grey scale image is pressed into the front of the frame, with depth, size, rotation, margin, resolution and invert settings and a pattern preview. Inspired by BumpMesh.
