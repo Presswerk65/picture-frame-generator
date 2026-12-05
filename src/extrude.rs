@@ -1,20 +1,18 @@
-//! Schicht-Extrusions-Engine.
+//! Layer extrusion engine.
 //!
-//! Ein Bauteil wird als Liste von [`Layer`]n beschrieben. Jede Schicht reicht
-//! von `z0` bis `z1` und besteht aus geschlossenen Konturen (Ringe). Die Ringe
-//! bei `z0` und `z1` haben gleich viele Punkte; korrespondierende Punkte werden
-//! linear verbunden. Damit entstehen echte Schrägen (Fasen, Rundungen,
-//! Konen) statt Treppenstufen.
+//! A part is described as a list of [`Layer`]s. Each layer spans `z0` to `z1`
+//! and consists of closed contours (rings). The rings at `z0` and `z1` have the
+//! same number of points; corresponding points are connected linearly. This
+//! yields true slopes (chamfers, roundings, cones) instead of staircases.
 //!
-//! Aussenkonturen laufen im Gegenuhrzeigersinn, Löcher im Uhrzeigersinn (das
-//! Material liegt immer links der Laufrichtung). Schichten, die sich im selben
-//! z-Bereich befinden, dürfen sich nicht überlappen oder berühren.
+//! Outer contours run counter-clockwise, holes clockwise (material is always
+//! to the left of the direction of travel). Layers that share a z range must
+//! not overlap or touch.
 //!
-//! An jeder z-Ebene wird eine eingeschränkte Delaunay-Triangulierung aller
-//! Konturen darunter und darüber erstellt; daraus ergeben sich die
-//! horizontalen Flächen. Die Seitenwände werden exakt an den Punkten dieser
-//! Triangulierung unterteilt, sodass ein wasserdichtes, mannigfaltiges Netz
-//! ohne T-Stösse entsteht.
+//! At every z plane a constrained Delaunay triangulation of all contours below
+//! and above is built; it provides the horizontal faces. The side walls are
+//! subdivided exactly at the vertices of that triangulation, producing a
+//! watertight, manifold mesh without T-junctions.
 
 use crate::mesh::Mesh;
 use spade::handles::FixedVertexHandle;
@@ -23,7 +21,7 @@ use std::collections::HashMap;
 
 pub type P2 = [f64; 2];
 
-const SNAP: f64 = 1e4; // Raster 0.1 µm
+const SNAP: f64 = 1e4; // grid of 0.1 µm
 const EPS: f64 = 1.5e-4;
 
 #[derive(Clone, Debug)]
@@ -35,7 +33,7 @@ pub struct Layer {
 }
 
 impl Layer {
-    /// Senkrechte Extrusion.
+    /// Vertical extrusion.
     pub fn prism(z0: f64, z1: f64, rings: Vec<Vec<P2>>) -> Layer {
         Layer {
             z0,
@@ -67,7 +65,7 @@ fn lerp_rings(a: &[Vec<P2>], b: &[Vec<P2>], t: f64) -> Vec<Vec<P2>> {
         .collect()
 }
 
-/// Gerade-ungerade-Regel über alle Ringe.
+/// Even-odd rule over all rings.
 pub fn point_in_rings(rings: &[&Vec<P2>], p: P2) -> bool {
     let mut inside = false;
     for ring in rings {
@@ -95,9 +93,9 @@ struct SubLayer {
     rings1: Vec<Vec<P2>>,
 }
 
-/// Ergebnis der Triangulierung einer Ebene.
+/// Result of triangulating one plane.
 struct Plane {
-    /// Punktketten je Segment (Schlüssel: gerichtetes Punktpaar).
+    /// Vertex chain per segment (key: directed point pair).
     chains: HashMap<((i64, i64), (i64, i64)), Vec<FixedVertexHandle>>,
     positions: Vec<P2>,
 }
@@ -123,7 +121,7 @@ fn seg_intersection(a: P2, b: P2, c: P2, d: P2) -> Option<P2> {
     }
 }
 
-/// Parameter t, falls p (innerhalb EPS) auf dem Inneren der Strecke a-b liegt.
+/// Parameter t if p lies (within EPS) on the interior of segment a-b.
 fn on_segment(a: P2, b: P2, p: P2) -> Option<f64> {
     let d = [b[0] - a[0], b[1] - a[1]];
     let l2 = d[0] * d[0] + d[1] * d[1];
@@ -144,9 +142,9 @@ fn on_segment(a: P2, b: P2, p: P2) -> Option<f64> {
     }
 }
 
-/// Baut aus den Schichten ein wasserdichtes Dreiecksnetz.
+/// Builds a watertight triangle mesh from the layers.
 pub fn build_mesh(layers: &[Layer]) -> Mesh {
-    // 1. Alle z-Ebenen sammeln
+    // 1. Collect all z planes
     let mut zs: Vec<f64> = layers
         .iter()
         .flat_map(|l| [snap(l.z0), snap(l.z1)])
@@ -156,15 +154,15 @@ pub fn build_mesh(layers: &[Layer]) -> Mesh {
     let plane_of = |z: f64| -> usize {
         zs.iter()
             .position(|&p| (p - snap(z)).abs() < 1e-6)
-            .expect("Ebene")
+            .expect("plane")
     };
 
-    // 2. Schichten an Zwischenebenen aufteilen
+    // 2. Split layers at intermediate planes
     let mut subs: Vec<SubLayer> = Vec::new();
     for l in layers {
         let i0 = plane_of(l.z0);
         let i1 = plane_of(l.z1);
-        assert!(i1 > i0, "Schicht ohne Höhe");
+        assert!(i1 > i0, "layer without height");
         let snap_rings = |rs: Vec<Vec<P2>>| -> Vec<Vec<P2>> {
             rs.into_iter()
                 .map(|r| r.into_iter().map(|p| [snap(p[0]), snap(p[1])]).collect())
@@ -192,7 +190,7 @@ pub fn build_mesh(layers: &[Layer]) -> Mesh {
     let mut vmap: HashMap<(usize, usize), u32> = HashMap::new();
     let mut planes: Vec<Plane> = Vec::with_capacity(zs.len());
 
-    // 3. Horizontale Flächen je Ebene
+    // 3. Horizontal faces per plane
     for (pi, &z) in zs.iter().enumerate() {
         let below: Vec<&Vec<P2>> = subs
             .iter()
@@ -205,7 +203,7 @@ pub fn build_mesh(layers: &[Layer]) -> Mesh {
             .flat_map(|s| s.rings0.iter())
             .collect();
 
-        // Segmente (ungerichtet, dedupliziert)
+        // Segments (undirected, deduplicated)
         let mut segs: Vec<(P2, P2)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for ring in below.iter().chain(above.iter()) {
@@ -224,7 +222,7 @@ pub fn build_mesh(layers: &[Layer]) -> Mesh {
             }
         }
 
-        // Punkte: Ecken + Schnittpunkte
+        // Points: corners + intersections
         let mut pts: Vec<P2> = Vec::new();
         let mut pkeys: HashMap<(i64, i64), usize> = HashMap::new();
         let mut add_pt = |p: P2, pts: &mut Vec<P2>| {
@@ -271,7 +269,7 @@ pub fn build_mesh(layers: &[Layer]) -> Mesh {
             handles.insert(key(p), h);
         }
 
-        // Constraints einfügen, Ketten merken
+        // Insert constraints, remember chains
         let mut chains = HashMap::new();
         for (si, &(a, b)) in segs.iter().enumerate() {
             let bb = bboxes[si];
@@ -305,7 +303,7 @@ pub fn build_mesh(layers: &[Layer]) -> Mesh {
             .map(|v| [v.position().x, v.position().y])
             .collect();
 
-        // Ketten validieren (falls spätere Constraints sie geteilt haben)
+        // Validate chains (in case later constraints split them)
         for ((ka, kb), chain) in chains.iter_mut() {
             let ok = chain
                 .windows(2)
@@ -326,7 +324,7 @@ pub fn build_mesh(layers: &[Layer]) -> Mesh {
             }
         }
 
-        // Dreiecke klassifizieren
+        // Classify triangles
         for face in cdt.inner_faces() {
             let vs = face.vertices();
             let p: Vec<P2> = vs
@@ -358,7 +356,7 @@ pub fn build_mesh(layers: &[Layer]) -> Mesh {
                     })
                 })
                 .collect();
-            // Deckfläche (ib && !ia) zeigt nach oben => CCW
+            // Top face (ib && !ia) points up => CCW
             let want_ccw = ib && !ia;
             if (area2 > 0.0) == want_ccw {
                 mesh.triangles.push([ids[0], ids[1], ids[2]]);
@@ -370,7 +368,7 @@ pub fn build_mesh(layers: &[Layer]) -> Mesh {
         planes.push(Plane { chains, positions });
     }
 
-    // 4. Seitenwände
+    // 4. Side walls
     let mut vid = |mesh: &mut Mesh, pi: usize, h: FixedVertexHandle| -> u32 {
         let idx = h.index();
         let pos = planes[pi].positions[idx];
@@ -384,7 +382,7 @@ pub fn build_mesh(layers: &[Layer]) -> Mesh {
     let chain_of = |pi: usize, a: P2, b: P2| -> Vec<FixedVertexHandle> {
         let (ka, kb) = (key(a), key(b));
         if ka == kb {
-            // entarteter Punkt: einzelner Vertex
+            // degenerate segment: single vertex
             for ((x, y), c) in &planes[pi].chains {
                 if *x == ka {
                     return vec![c[0]];
@@ -393,14 +391,14 @@ pub fn build_mesh(layers: &[Layer]) -> Mesh {
                     return vec![*c.last().unwrap()];
                 }
             }
-            panic!("Punkt nicht gefunden");
+            panic!("point not found");
         }
         if let Some(c) = planes[pi].chains.get(&(ka, kb)) {
             c.clone()
         } else if let Some(c) = planes[pi].chains.get(&(kb, ka)) {
             c.iter().rev().copied().collect()
         } else {
-            panic!("Segment nicht gefunden");
+            panic!("segment not found");
         }
     };
 
@@ -430,7 +428,7 @@ pub fn build_mesh(layers: &[Layer]) -> Mesh {
                 let tt = param(s.plane1, &ct, a1, b1);
                 let bid: Vec<u32> = cb.iter().map(|&h| vid(&mut mesh, s.plane0, h)).collect();
                 let tid: Vec<u32> = ct.iter().map(|&h| vid(&mut mesh, s.plane1, h)).collect();
-                // Reissverschluss-Triangulierung
+                // Zipper triangulation
                 let (mut i, mut j) = (0usize, 0usize);
                 while i + 1 < bid.len() || j + 1 < tid.len() {
                     let adv_bottom = if i + 1 >= bid.len() {

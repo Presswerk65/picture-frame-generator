@@ -1,9 +1,8 @@
-//! Konstruktion aller Bauteile des Bilderrahmens.
+//! Construction of all parts of the picture frame.
 //!
-//! Koordinaten: x nach rechts (Rückansicht), y nach oben, z = Druckrichtung.
-//! Der Rahmen wird mit der Sichtseite nach unten gedruckt (z = 0 ist die
-//! Vorderseite), die Rückwand liegt bündig in der Falz und wird mit
-//! Drehriegeln gehalten, die auf geschlitzte Schnapp-Zapfen gedrückt werden.
+//! Coordinates: x to the right (rear view), y up, z = print direction.
+//! The frame is printed face down (z = 0 is the front), the back panel sits
+//! flush in the rebate and is held by turn buttons that snap onto slotted pegs.
 
 use crate::extrude::{build_mesh, Layer, P2};
 use crate::mesh::Mesh;
@@ -11,76 +10,76 @@ use crate::params::*;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 // ---------------------------------------------------------------------------
-// Feste Konstruktionsmasse
+// Fixed design dimensions
 // ---------------------------------------------------------------------------
 
-/// Schnapp-Zapfen für die Drehriegel
-const ZAPFEN_R: f64 = 3.0;
-const ZAPFEN_KOPF_R: f64 = 3.45;
-const ZAPFEN_SPITZE_R: f64 = 2.6;
-const ZAPFEN_SCHLITZ: f64 = 1.4;
-const ZAPFEN_KOPF_H: f64 = 1.6;
-/// Abstand Zapfenmitte von der Falzkante
-const ZAPFEN_ABSTAND: f64 = 5.0;
+/// Snap pegs for the turn buttons
+const PEG_R: f64 = 3.0;
+const PEG_HEAD_R: f64 = 3.45;
+const PEG_TIP_R: f64 = 2.6;
+const PEG_SLOT: f64 = 1.4;
+const PEG_HEAD_H: f64 = 1.6;
+/// Distance of the peg centre from the rebate edge
+const PEG_OFFSET: f64 = 5.0;
 
-/// Drehriegel
-const RIEGEL_DICKE: f64 = 2.5;
-const RIEGEL_R: f64 = 5.0;
-const RIEGEL_LAENGE: f64 = 12.0;
-const RIEGEL_LOCH_R: f64 = 3.2;
+/// Turn buttons
+const BUTTON_THICKNESS: f64 = 2.5;
+const BUTTON_R: f64 = 5.0;
+const BUTTON_LENGTH: f64 = 12.0;
+const BUTTON_HOLE_R: f64 = 3.2;
 
-/// Schlüsselloch
-const SL_KOPF_R: f64 = 4.0;
-const SL_SCHAFT_R: f64 = 1.75;
-const SL_WEG: f64 = 8.0;
-const SL_LIPPE: f64 = 1.2;
-const SL_TASCHE: f64 = 2.6;
+/// Keyhole
+const KH_HEAD_R: f64 = 4.0;
+const KH_SHANK_R: f64 = 1.75;
+const KH_TRAVEL: f64 = 8.0;
+const KH_LIP: f64 = 1.2;
+const KH_POCKET: f64 = 2.6;
 
-/// Zackenaufhänger
-const ZA_LIPPE: f64 = 1.6;
-const ZA_TASCHE: f64 = 3.0;
-const ZA_OEFFNUNG_H: f64 = 11.0;
-const ZA_ZAHN_H: f64 = 2.0;
-const ZA_KOPFRAUM: f64 = 3.5;
+/// Sawtooth hanger
+const ST_LIP: f64 = 1.6;
+const ST_POCKET: f64 = 3.0;
+const ST_OPENING_H: f64 = 11.0;
+const ST_TOOTH_H: f64 = 2.0;
+const ST_HEAD_ROOM: f64 = 3.5;
 
-const WAND: f64 = 1.2;
-const BETT_RAND: f64 = 4.0;
+const WALL: f64 = 1.2;
+const BED_MARGIN: f64 = 4.0;
 
 // ---------------------------------------------------------------------------
-// Ergebnis
+// Result
 // ---------------------------------------------------------------------------
 
 pub struct Part {
     pub name: String,
-    pub datei: String,
+    pub file: String,
     pub mesh: Mesh,
 }
 
 pub struct Design {
     pub parts: Vec<Part>,
-    pub warnungen: Vec<String>,
+    pub warnings: Vec<String>,
     pub info: Vec<String>,
-    pub anleitung: String,
+    pub instructions: String,
 }
 
 // ---------------------------------------------------------------------------
-// 2D-Umrisse
+// 2D outlines
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug)]
-enum Umriss {
-    Rechteck,
-    Rund(f64),
-    Achteck(f64),
+enum Outline {
+    Rect,
+    Rounded(f64),
+    Octagon(f64),
     Ellipse,
 }
 
-/// Viertelkontur von (a+off, 0) bis (0, b+off), im Gegenuhrzeigersinn.
-/// Die Punktzahl hängt nicht von `off` ab (wichtig für Schrägen).
-fn viertel(u: Umriss, a: f64, b: f64, off: f64) -> Vec<P2> {
-    match u {
-        Umriss::Rechteck => vec![[a + off, 0.0], [a + off, b + off], [0.0, b + off]],
-        Umriss::Rund(r) => {
+/// Quarter contour from (a+off, 0) to (0, b+off), counter-clockwise.
+/// The number of points does not depend on `off` (needed for slopes).
+fn quarter(o: Outline, a: f64, b: f64, off: f64) -> Vec<P2> {
+    match o {
+        Outline::Rect => vec![[a + off, 0.0], [a + off, b + off], [0.0, b + off]],
+        Outline::Rounded(r) => {
             let rr = (r + off).max(0.4);
             let (cx, cy) = (a - r, b - r);
             let n = 12;
@@ -92,7 +91,7 @@ fn viertel(u: Umriss, a: f64, b: f64, off: f64) -> Vec<P2> {
             v.push([0.0, b + off]);
             v
         }
-        Umriss::Achteck(c) => {
+        Outline::Octagon(c) => {
             let k = off * (2f64.sqrt() - 1.0);
             vec![
                 [a + off, 0.0],
@@ -101,7 +100,7 @@ fn viertel(u: Umriss, a: f64, b: f64, off: f64) -> Vec<P2> {
                 [0.0, b + off],
             ]
         }
-        Umriss::Ellipse => {
+        Outline::Ellipse => {
             let n = 24;
             (0..=n)
                 .map(|i| {
@@ -113,8 +112,8 @@ fn viertel(u: Umriss, a: f64, b: f64, off: f64) -> Vec<P2> {
     }
 }
 
-/// Viertel k (0: +x→+y, 1: +y→−x, 2: −x→−y, 3: −y→+x)
-fn viertel_k(q: &[P2], k: usize) -> Vec<P2> {
+/// Quarter k (0: +x→+y, 1: +y→−x, 2: −x→−y, 3: −y→+x)
+fn quarter_k(q: &[P2], k: usize) -> Vec<P2> {
     match k % 4 {
         0 => q.to_vec(),
         1 => q.iter().rev().map(|p| [-p[0], p[1]]).collect(),
@@ -123,23 +122,23 @@ fn viertel_k(q: &[P2], k: usize) -> Vec<P2> {
     }
 }
 
-fn kette(q: &[P2], k0: usize, k1: usize) -> Vec<P2> {
+fn chain(q: &[P2], k0: usize, k1: usize) -> Vec<P2> {
     let mut v: Vec<P2> = Vec::new();
     for k in k0..k1 {
-        let part = viertel_k(q, k);
+        let part = quarter_k(q, k);
         let skip = if v.is_empty() { 0 } else { 1 };
         v.extend_from_slice(&part[skip..]);
     }
     v
 }
 
-fn voller_ring(q: &[P2]) -> Vec<P2> {
-    let mut v = kette(q, 0, 4);
-    v.pop(); // Endpunkt = Startpunkt
+fn full_ring(q: &[P2]) -> Vec<P2> {
+    let mut v = chain(q, 0, 4);
+    v.pop(); // end point = start point
     v
 }
 
-fn y_bei_x(q: &[P2], x: f64) -> f64 {
+fn y_at_x(q: &[P2], x: f64) -> f64 {
     let x = x.abs();
     let mut best = f64::NEG_INFINITY;
     for w in q.windows(2) {
@@ -162,7 +161,7 @@ fn y_bei_x(q: &[P2], x: f64) -> f64 {
     }
 }
 
-fn kreis(c: P2, r: f64, n: usize) -> Vec<P2> {
+fn circle(c: P2, r: f64, n: usize) -> Vec<P2> {
     (0..n)
         .map(|i| {
             let t = TAU * i as f64 / n as f64;
@@ -177,19 +176,19 @@ fn rev(mut r: Vec<P2>) -> Vec<P2> {
 }
 
 // ---------------------------------------------------------------------------
-// Schwalbenschwanz-Verbindungen und Teilung
+// Dovetail joints and splitting
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug)]
-struct Schwalbe {
+struct Dovetail {
     s_c: f64,
-    hals: f64,
-    kopf: f64,
-    laenge: f64,
-    spiel: f64,
+    neck: f64,
+    head: f64,
+    length: f64,
+    clearance: f64,
 }
 
-fn achse(k: usize) -> (P2, P2) {
+fn axis(k: usize) -> (P2, P2) {
     match k % 4 {
         0 => ([1.0, 0.0], [0.0, 1.0]),
         1 => ([0.0, 1.0], [-1.0, 0.0]),
@@ -198,55 +197,55 @@ fn achse(k: usize) -> (P2, P2) {
     }
 }
 
-fn schwalbe_punkte(k: usize, d: &Schwalbe, zapfen: bool) -> Vec<P2> {
-    let (u, t) = achse(k);
+fn dovetail_points(k: usize, d: &Dovetail, tab: bool) -> Vec<P2> {
+    let (u, t) = axis(k);
     let p = |s: f64, q: f64| [s * u[0] + q * t[0], s * u[1] + q * t[1]];
-    if zapfen {
-        // von aussen nach innen
+    if tab {
+        // from outside to inside
         vec![
-            p(d.s_c + d.hals / 2.0, 0.0),
-            p(d.s_c + d.kopf / 2.0, d.laenge),
-            p(d.s_c - d.kopf / 2.0, d.laenge),
-            p(d.s_c - d.hals / 2.0, 0.0),
+            p(d.s_c + d.neck / 2.0, 0.0),
+            p(d.s_c + d.head / 2.0, d.length),
+            p(d.s_c - d.head / 2.0, d.length),
+            p(d.s_c - d.neck / 2.0, 0.0),
         ]
     } else {
-        // Aussparung, von innen nach aussen
-        let c = d.spiel;
+        // socket, from inside to outside
+        let c = d.clearance;
         vec![
-            p(d.s_c - d.hals / 2.0 - c, 0.0),
-            p(d.s_c - d.kopf / 2.0 - c, d.laenge + c),
-            p(d.s_c + d.kopf / 2.0 + c, d.laenge + c),
-            p(d.s_c + d.hals / 2.0 + c, 0.0),
+            p(d.s_c - d.neck / 2.0 - c, 0.0),
+            p(d.s_c - d.head / 2.0 - c, d.length + c),
+            p(d.s_c + d.head / 2.0 + c, d.length + c),
+            p(d.s_c + d.neck / 2.0 + c, 0.0),
         ]
     }
 }
 
-/// Konturen eines Teils, das die Viertel k0..k1 umfasst.
-fn teil_ringe(
-    aussen: &[P2],
-    innen: Option<&[P2]>,
+/// Contours of a piece covering quarters k0..k1.
+fn piece_rings(
+    outer: &[P2],
+    inner: Option<&[P2]>,
     k0: usize,
     k1: usize,
-    schwalben: &[Schwalbe; 4],
+    dovetails: &[Dovetail; 4],
 ) -> Vec<Vec<P2>> {
     if k1 - k0 == 4 {
-        let mut rs = vec![voller_ring(aussen)];
-        if let Some(i) = innen {
-            rs.push(rev(voller_ring(i)));
+        let mut rs = vec![full_ring(outer)];
+        if let Some(i) = inner {
+            rs.push(rev(full_ring(i)));
         }
         return rs;
     }
-    let mut ring = kette(aussen, k0, k1);
-    ring.extend(schwalbe_punkte(k1, &schwalben[k1 % 4], true));
-    match innen {
-        Some(i) => ring.extend(rev(kette(i, k0, k1))),
+    let mut ring = chain(outer, k0, k1);
+    ring.extend(dovetail_points(k1, &dovetails[k1 % 4], true));
+    match inner {
+        Some(i) => ring.extend(rev(chain(i, k0, k1))),
         None => ring.push([0.0, 0.0]),
     }
-    ring.extend(schwalbe_punkte(k0, &schwalben[k0 % 4], false));
+    ring.extend(dovetail_points(k0, &dovetails[k0 % 4], false));
     vec![ring]
 }
 
-fn teil_enthaelt(k0: usize, k1: usize, p: P2) -> bool {
+fn piece_contains(k0: usize, k1: usize, p: P2) -> bool {
     let mut a = p[1].atan2(p[0]);
     if a < 0.0 {
         a += TAU;
@@ -255,32 +254,32 @@ fn teil_enthaelt(k0: usize, k1: usize, p: P2) -> bool {
     (q + 4 - k0 % 4) % 4 < k1 - k0
 }
 
-fn teil_name(k0: usize, k1: usize) -> &'static str {
-    // x ist in Rückansicht rechts => von vorne gesehen links
+fn piece_name(k0: usize, k1: usize) -> &'static str {
+    // x points right in the rear view => left when seen from the front
     match (k0 % 4, k1 - k0) {
         (_, 4) => "",
-        (3, 2) => "links (von vorne)",
-        (1, 2) => "rechts (von vorne)",
-        (0, 2) => "oben",
-        (2, 2) => "unten",
-        (0, 1) => "oben links (von vorne)",
-        (1, 1) => "oben rechts (von vorne)",
-        (2, 1) => "unten rechts (von vorne)",
-        _ => "unten links (von vorne)",
+        (3, 2) => "left (front view)",
+        (1, 2) => "right (front view)",
+        (0, 2) => "top",
+        (2, 2) => "bottom",
+        (0, 1) => "top left (front view)",
+        (1, 1) => "top right (front view)",
+        (2, 1) => "bottom right (front view)",
+        _ => "bottom left (front view)",
     }
 }
 
-const TEILUNGEN: [&[(usize, usize)]; 4] = [
+const SPLITS: [&[(usize, usize)]; 4] = [
     &[(0, 4)],
     &[(3, 5), (1, 3)],
     &[(0, 2), (2, 4)],
     &[(0, 1), (1, 2), (2, 3), (3, 4)],
 ];
 
-fn schnitt_achsen(teile: &[(usize, usize)]) -> [bool; 4] {
+fn cut_axes(pieces: &[(usize, usize)]) -> [bool; 4] {
     let mut s = [false; 4];
-    if teile.len() > 1 {
-        for &(k0, _) in teile {
+    if pieces.len() > 1 {
+        for &(k0, _) in pieces {
             s[k0 % 4] = true;
         }
     }
@@ -301,89 +300,89 @@ fn bbox2(rings: &[Vec<P2>]) -> (f64, f64) {
     (hi[0] - lo[0], hi[1] - lo[1])
 }
 
-fn passt(p: &Params, w: f64, h: f64) -> bool {
-    let (bx, by) = (p.druckbett_x - BETT_RAND, p.druckbett_y - BETT_RAND);
+fn fits(p: &Params, w: f64, h: f64) -> bool {
+    let (bx, by) = (p.bed_x - BED_MARGIN, p.bed_y - BED_MARGIN);
     (w <= bx && h <= by) || (w <= by && h <= bx)
 }
 
 // ---------------------------------------------------------------------------
-// Aufhängung
+// Hanging features
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug)]
-enum Haenger {
-    Schluessel { cx: f64, yb: f64, yt: f64 },
-    Zacken { cx: f64, y0: f64, y1: f64, len: f64 },
+enum HangerFeature {
+    Keyhole { cx: f64, yb: f64, yt: f64 },
+    Sawtooth { cx: f64, y0: f64, y1: f64, len: f64 },
 }
 
-impl Haenger {
-    fn mitte(&self) -> P2 {
+impl HangerFeature {
+    fn center(&self) -> P2 {
         match *self {
-            Haenger::Schluessel { cx, yb, yt } => [cx, (yb + yt) / 2.0],
-            Haenger::Zacken { cx, y0, y1, .. } => [cx, (y0 + y1) / 2.0],
+            HangerFeature::Keyhole { cx, yb, yt } => [cx, (yb + yt) / 2.0],
+            HangerFeature::Sawtooth { cx, y0, y1, .. } => [cx, (y0 + y1) / 2.0],
         }
     }
-    fn halbe_breite(&self) -> f64 {
+    fn half_width(&self) -> f64 {
         match *self {
-            Haenger::Schluessel { .. } => SL_KOPF_R,
-            Haenger::Zacken { len, .. } => len / 2.0 + 2.5,
+            HangerFeature::Keyhole { .. } => KH_HEAD_R,
+            HangerFeature::Sawtooth { len, .. } => len / 2.0 + 2.5,
         }
     }
-    fn tiefe(&self) -> f64 {
+    fn depth(&self) -> f64 {
         match self {
-            Haenger::Schluessel { .. } => SL_LIPPE + (SL_KOPF_R - SL_SCHAFT_R) + SL_TASCHE,
-            Haenger::Zacken { .. } => ZA_LIPPE + ZA_TASCHE,
+            HangerFeature::Keyhole { .. } => KH_LIP + (KH_HEAD_R - KH_SHANK_R) + KH_POCKET,
+            HangerFeature::Sawtooth { .. } => ST_LIP + ST_POCKET,
         }
     }
-    fn z_ebenen(&self, d: f64) -> Vec<f64> {
+    fn z_planes(&self, d: f64) -> Vec<f64> {
         match self {
-            Haenger::Schluessel { .. } => {
-                let fase = SL_KOPF_R - SL_SCHAFT_R;
-                let zp1 = d - SL_LIPPE - fase;
-                let mut v = vec![d - self.tiefe(), d - SL_LIPPE];
+            HangerFeature::Keyhole { .. } => {
+                let chamfer = KH_HEAD_R - KH_SHANK_R;
+                let zp1 = d - KH_LIP - chamfer;
+                let mut v = vec![d - self.depth(), d - KH_LIP];
                 for i in 0..3 {
-                    v.push(zp1 + fase * i as f64 / 3.0);
+                    v.push(zp1 + chamfer * i as f64 / 3.0);
                 }
                 v
             }
-            Haenger::Zacken { .. } => vec![d - self.tiefe(), d - ZA_LIPPE],
+            HangerFeature::Sawtooth { .. } => vec![d - self.depth(), d - ST_LIP],
         }
     }
-    /// Lochkontur (CCW) bei Höhe z innerhalb der Schicht mit Mitte zm.
+    /// Hole contour (CCW) at height z inside the layer whose mid height is zm.
     fn ring(&self, d: f64, z: f64, zm: f64) -> Option<Vec<P2>> {
-        if zm < d - self.tiefe() {
+        if zm < d - self.depth() {
             return None;
         }
         match *self {
-            Haenger::Schluessel { cx, yb, yt } => {
-                let fase = SL_KOPF_R - SL_SCHAFT_R;
-                let zp1 = d - SL_LIPPE - fase;
+            HangerFeature::Keyhole { cx, yb, yt } => {
+                let chamfer = KH_HEAD_R - KH_SHANK_R;
+                let zp1 = d - KH_LIP - chamfer;
                 let r = if zm < zp1 {
-                    SL_KOPF_R
-                } else if zm < d - SL_LIPPE {
-                    (SL_KOPF_R - (z - zp1)).clamp(SL_SCHAFT_R, SL_KOPF_R)
+                    KH_HEAD_R
+                } else if zm < d - KH_LIP {
+                    (KH_HEAD_R - (z - zp1)).clamp(KH_SHANK_R, KH_HEAD_R)
                 } else {
-                    SL_SCHAFT_R
+                    KH_SHANK_R
                 };
-                Some(schluesselloch(cx, yb, yt, r))
+                Some(keyhole(cx, yb, yt, r))
             }
-            Haenger::Zacken { cx, y0, y1, len } => {
-                if zm < d - ZA_LIPPE {
+            HangerFeature::Sawtooth { cx, y0, y1, len } => {
+                if zm < d - ST_LIP {
                     let hw = len / 2.0 + 2.5;
-                    let yt = y1 + ZA_KOPFRAUM;
+                    let yt = y1 + ST_HEAD_ROOM;
                     Some(vec![[cx - hw, y0], [cx + hw, y0], [cx + hw, yt], [cx - hw, yt]])
                 } else {
                     let (x0, x1) = (cx - len / 2.0, cx + len / 2.0);
                     let n = ((len / 5.0).floor() as usize).max(2);
                     let pitch = len / n as f64;
-                    let mut v = vec![[x0, y0], [x1, y0], [x1, y1 - ZA_ZAHN_H]];
+                    let mut v = vec![[x0, y0], [x1, y0], [x1, y1 - ST_TOOTH_H]];
                     for i in 0..n {
                         v.push([x1 - (i as f64 + 0.5) * pitch, y1]);
                         if i + 1 < n {
-                            v.push([x1 - (i + 1) as f64 * pitch, y1 - ZA_ZAHN_H]);
+                            v.push([x1 - (i + 1) as f64 * pitch, y1 - ST_TOOTH_H]);
                         }
                     }
-                    v.push([x0, y1 - ZA_ZAHN_H]);
+                    v.push([x0, y1 - ST_TOOTH_H]);
                     Some(v)
                 }
             }
@@ -391,10 +390,10 @@ impl Haenger {
     }
 }
 
-/// Schlüssellochkontur: Eintrittskreis (Radius SL_KOPF_R) unten, Schlitz mit
-/// Radius r nach oben. Für r = SL_KOPF_R ergibt sich die Tasche (Langloch).
-fn schluesselloch(cx: f64, yb: f64, yt: f64, r: f64) -> Vec<P2> {
-    let big = SL_KOPF_R;
+/// Keyhole contour: entry circle (radius KH_HEAD_R) at the bottom, slot of
+/// radius r towards the top. For r = KH_HEAD_R this is the pocket (stadium).
+fn keyhole(cx: f64, yb: f64, yt: f64, r: f64) -> Vec<P2> {
+    let big = KH_HEAD_R;
     let mut v = Vec::new();
     let nt = 10;
     for i in 0..=nt {
@@ -413,11 +412,12 @@ fn schluesselloch(cx: f64, yb: f64, yt: f64, r: f64) -> Vec<P2> {
 }
 
 // ---------------------------------------------------------------------------
-// Einzelteile
+// Individual parts
 // ---------------------------------------------------------------------------
 
-fn d_form(c: P2, r: f64, n: usize) -> Vec<Vec<P2>> {
-    let a = (ZAPFEN_SCHLITZ / 2.0 / r).acos();
+/// The two halves of a slotted peg.
+fn d_shape(c: P2, r: f64, n: usize) -> Vec<Vec<P2>> {
+    let a = (PEG_SLOT / 2.0 / r).acos();
     let arc = |from: f64| -> Vec<P2> {
         (0..=n)
             .map(|i| {
@@ -429,48 +429,48 @@ fn d_form(c: P2, r: f64, n: usize) -> Vec<Vec<P2>> {
     vec![arc(0.0), arc(PI)]
 }
 
-fn zapfen_layers(c: P2, d: f64) -> Vec<Layer> {
-    let h1 = RIEGEL_DICKE + 0.3;
+fn peg_layers(c: P2, d: f64) -> Vec<Layer> {
+    let h1 = BUTTON_THICKNESS + 0.3;
     vec![
-        Layer::prism(d, d + h1, d_form(c, ZAPFEN_R, 8)),
+        Layer::prism(d, d + h1, d_shape(c, PEG_R, 8)),
         Layer {
             z0: d + h1,
-            z1: d + h1 + ZAPFEN_KOPF_H,
-            rings0: d_form(c, ZAPFEN_KOPF_R, 8),
-            rings1: d_form(c, ZAPFEN_SPITZE_R, 8),
+            z1: d + h1 + PEG_HEAD_H,
+            rings0: d_shape(c, PEG_HEAD_R, 8),
+            rings1: d_shape(c, PEG_TIP_R, 8),
         },
     ]
 }
 
-fn drehriegel_mesh() -> Mesh {
+fn turn_button_mesh() -> Mesh {
     let n = 16;
-    let mut aussen = Vec::new();
+    let mut outer = Vec::new();
     for i in 0..=n {
         let t = -FRAC_PI_2 + PI * i as f64 / n as f64;
-        aussen.push([RIEGEL_LAENGE + RIEGEL_R * t.cos(), RIEGEL_R * t.sin()]);
+        outer.push([BUTTON_LENGTH + BUTTON_R * t.cos(), BUTTON_R * t.sin()]);
     }
     for i in 0..=n {
         let t = FRAC_PI_2 + PI * i as f64 / n as f64;
-        aussen.push([RIEGEL_R * t.cos(), RIEGEL_R * t.sin()]);
+        outer.push([BUTTON_R * t.cos(), BUTTON_R * t.sin()]);
     }
-    let fase = 0.4; // gegen "Elefantenfuss" in der Bohrung
-    let loch = |r: f64| rev(kreis([0.0, 0.0], r, 24));
+    let chamfer = 0.4; // counters "elephant's foot" in the bore
+    let hole = |r: f64| rev(circle([0.0, 0.0], r, 24));
     build_mesh(&[
         Layer {
             z0: 0.0,
-            z1: fase,
-            rings0: vec![aussen.clone(), loch(RIEGEL_LOCH_R + fase)],
-            rings1: vec![aussen.clone(), loch(RIEGEL_LOCH_R)],
+            z1: chamfer,
+            rings0: vec![outer.clone(), hole(BUTTON_HOLE_R + chamfer)],
+            rings1: vec![outer.clone(), hole(BUTTON_HOLE_R)],
         },
-        Layer::prism(fase, RIEGEL_DICKE, vec![aussen, loch(RIEGEL_LOCH_R)]),
+        Layer::prism(chamfer, BUTTON_THICKNESS, vec![outer, hole(BUTTON_HOLE_R)]),
     ])
 }
 
-/// Seitenprofil eines Steckfusses (u = nach hinten, v = nach oben).
-fn fuss_profil(rahmen_tiefe: f64, neigung_grad: f64, rahmen_hoehe: f64) -> Vec<Vec<P2>> {
+/// Side profile of a clip-on foot (u = backwards, v = up).
+fn foot_profile(frame_depth: f64, tilt_deg: f64, frame_height: f64) -> Vec<Vec<P2>> {
     use geo::{BooleanOps, Coord, LineString, MultiPolygon, Polygon};
-    let th = neigung_grad.to_radians();
-    let hw = rahmen_tiefe / 2.0 + 0.2;
+    let th = tilt_deg.to_radians();
+    let hw = frame_depth / 2.0 + 0.2;
     let wt = 3.0;
     let ds = 10.0;
     let hb = (hw * th.sin() + 2.0).max(4.0);
@@ -493,17 +493,17 @@ fn fuss_profil(rahmen_tiefe: f64, neigung_grad: f64, rahmen_hoehe: f64) -> Vec<V
         )
     };
     let u_front = -(hw + wt) * th.cos() - 12.0;
-    let u_back = (rahmen_hoehe / 2.0 * th.sin() + 18.0).max(35.0);
+    let u_back = (frame_height / 2.0 * th.sin() + 18.0).max(35.0);
     let base = axis_rect(u_front, u_back, 0.0, hb);
-    let halter = rect(-2.0 * hb - 4.0, ds, -hw - wt, hw + wt);
-    let schlitz = rect(0.0, ds + 30.0, -hw, hw);
-    let koerper = MultiPolygon::new(vec![base]).union(&MultiPolygon::new(vec![halter]));
-    let koerper = koerper.intersection(&MultiPolygon::new(vec![axis_rect(
+    let holder = rect(-2.0 * hb - 4.0, ds, -hw - wt, hw + wt);
+    let slot = rect(0.0, ds + 30.0, -hw, hw);
+    let body = MultiPolygon::new(vec![base]).union(&MultiPolygon::new(vec![holder]));
+    let body = body.intersection(&MultiPolygon::new(vec![axis_rect(
         -1000.0, 1000.0, 0.0, 1000.0,
     )]));
-    let koerper = koerper.difference(&MultiPolygon::new(vec![schlitz]));
+    let body = body.difference(&MultiPolygon::new(vec![slot]));
     let mut rings = Vec::new();
-    for poly in koerper.0 {
+    for poly in body.0 {
         let to_ring = |ls: &LineString<f64>| -> Vec<P2> {
             let mut v: Vec<P2> = ls.0.iter().map(|c| [c.x, c.y]).collect();
             if v.len() > 1 && v.first() == v.last() {
@@ -535,28 +535,31 @@ fn fuss_profil(rahmen_tiefe: f64, neigung_grad: f64, rahmen_hoehe: f64) -> Vec<V
 }
 
 // ---------------------------------------------------------------------------
-// Hauptfunktion
+// Main function
 // ---------------------------------------------------------------------------
 
-/// Abgeleitete Masse.
-struct Mass {
+/// Derived dimensions (half sizes).
+struct Dims {
+    /// rebate
     ar: f64,
     br: f64,
+    /// window
     aw: f64,
     bw: f64,
+    /// outer
     ao: f64,
     bo: f64,
-    vorne: f64,
-    tiefe: f64,
-    innenfase: f64,
-    aussen: Umriss,
-    innen: Umriss,
-    profil: Vec<(f64, f64)>, // (z, Einzug)
+    front: f64,
+    depth: f64,
+    inner_chamfer: f64,
+    outer: Outline,
+    inner: Outline,
+    profile: Vec<(f64, f64)>, // (z, inset)
 }
 
-impl Mass {
-    fn einzug(&self, z: f64) -> f64 {
-        let p = &self.profil;
+impl Dims {
+    fn inset(&self, z: f64) -> f64 {
+        let p = &self.profile;
         if p.is_empty() || z >= p.last().unwrap().0 {
             return 0.0;
         }
@@ -571,90 +574,92 @@ impl Mass {
 }
 
 pub fn generate(p: &Params) -> Result<Design, String> {
-    let mut warnungen = Vec::new();
+    let mut warnings = Vec::new();
     let mut info = Vec::new();
 
-    if p.bild_breite < 30.0 || p.bild_hoehe < 30.0 {
-        return Err("Das Bild muss mindestens 30 x 30 mm gross sein.".into());
+    if p.picture_width < 30.0 || p.picture_height < 30.0 {
+        return Err("The picture must be at least 30 x 30 mm.".into());
     }
-    if p.ueberdeckung < 1.5 {
-        return Err("Die Bildüberdeckung muss mindestens 1.5 mm betragen.".into());
+    if p.overlap < 1.5 {
+        return Err("The picture overlap must be at least 1.5 mm.".into());
     }
-    if p.ueberdeckung > p.bild_breite.min(p.bild_hoehe) / 4.0 {
-        return Err("Die Bildüberdeckung ist zu gross für dieses Bildformat.".into());
+    if p.overlap > p.picture_width.min(p.picture_height) / 4.0 {
+        return Err("The picture overlap is too large for this picture size.".into());
     }
-    let falz_breite = p.rahmen_breite - p.ueberdeckung - p.bild_spiel;
-    if falz_breite < 13.0 {
+    let rebate_width = p.frame_width - p.overlap - p.picture_clearance;
+    if rebate_width < 13.0 {
         return Err(format!(
-            "Rahmen zu schmal: Die Rahmenbreite muss mindestens {:.1} mm betragen \
-             (Platz für Drehriegel-Zapfen hinter dem Bild).",
-            13.0 + p.ueberdeckung + p.bild_spiel
+            "Frame too narrow: the frame width must be at least {:.1} mm \
+             (room for the turn button pegs behind the picture).",
+            13.0 + p.overlap + p.picture_clearance
         ));
     }
-    if p.vorderwand < 1.2 || p.rueckwand_dicke < 1.2 {
-        return Err("Vorderwand und Rückwand müssen mindestens 1.2 mm dick sein.".into());
+    if p.front_wall < 1.2 || p.back_panel_thickness < 1.2 {
+        return Err("Front wall and back panel must be at least 1.2 mm thick.".into());
     }
-    if p.toleranz < 0.0 || p.toleranz > 1.0 {
-        return Err("Die Toleranz muss zwischen 0 und 1 mm liegen.".into());
+    if p.tolerance < 0.0 || p.tolerance > 1.0 {
+        return Err("The tolerance must be between 0 and 1 mm.".into());
     }
 
-    let ar = p.bild_breite / 2.0 + p.bild_spiel;
-    let br = p.bild_hoehe / 2.0 + p.bild_spiel;
-    let aw = p.bild_breite / 2.0 - p.ueberdeckung;
-    let bw = p.bild_hoehe / 2.0 - p.ueberdeckung;
-    let ao = aw + p.rahmen_breite;
-    let bo = bw + p.rahmen_breite;
+    let ar = p.picture_width / 2.0 + p.picture_clearance;
+    let br = p.picture_height / 2.0 + p.picture_clearance;
+    let aw = p.picture_width / 2.0 - p.overlap;
+    let bw = p.picture_height / 2.0 - p.overlap;
+    let ao = aw + p.frame_width;
+    let bo = bw + p.frame_width;
 
-    let aussen = match p.form {
-        Rahmenform::Rechteck => Umriss::Rechteck,
-        Rahmenform::Abgerundet => {
-            Umriss::Rund(p.eckradius.clamp(1.0, (ao.min(bo) - 1.0).min(falz_breite + p.ueberdeckung)))
+    let outer = match p.shape {
+        FrameShape::Rectangle => Outline::Rect,
+        FrameShape::Rounded => Outline::Rounded(
+            p.corner_radius
+                .clamp(1.0, (ao.min(bo) - 1.0).min(rebate_width + p.overlap)),
+        ),
+        FrameShape::Octagon => {
+            let max_c = 2.0 * rebate_width - 4.5;
+            Outline::Octagon(p.frame_width.min(max_c))
         }
-        Rahmenform::Achteck => {
-            let max_c = 2.0 * falz_breite - 4.5;
-            Umriss::Achteck(p.rahmen_breite.min(max_c))
-        }
-        Rahmenform::Oval => Umriss::Ellipse,
+        FrameShape::Oval => Outline::Ellipse,
     };
-    let innen = if p.form == Rahmenform::Oval {
-        Umriss::Ellipse
+    let inner = if p.shape == FrameShape::Oval {
+        Outline::Ellipse
     } else {
-        Umriss::Rechteck
+        Outline::Rect
     };
-    if p.form == Rahmenform::Oval {
-        info.push("Ovaler Rahmen: Bild (und Glas) oval zuschneiden.".into());
+    if p.shape == FrameShape::Oval {
+        info.push("Oval frame: cut the picture (and glass) to an oval.".into());
     }
 
-    let mut vorne = p.vorderwand;
-    let falz_tiefe = p.glas_dicke.max(0.0) + p.bild_dicke.max(0.0) + p.rueckwand_dicke + 0.2;
+    let mut front = p.front_wall;
+    let rebate_depth =
+        p.glass_thickness.max(0.0) + p.picture_thickness.max(0.0) + p.back_panel_thickness + 0.2;
 
-    // Aufhängung: Mindesttiefe
-    let haenger_tiefe = match p.aufhaengung {
-        Aufhaengung::Keine => 0.0,
-        Aufhaengung::Schluesselloch => SL_LIPPE + (SL_KOPF_R - SL_SCHAFT_R) + SL_TASCHE + 1.2,
-        Aufhaengung::Zackenleiste => ZA_LIPPE + ZA_TASCHE + 1.2,
+    // Hanger: minimum depth
+    let hanger_depth = match p.hanger {
+        Hanger::None => 0.0,
+        Hanger::Keyhole => KH_LIP + (KH_HEAD_R - KH_SHANK_R) + KH_POCKET + 1.2,
+        Hanger::Sawtooth => ST_LIP + ST_POCKET + 1.2,
     };
-    if vorne + falz_tiefe < haenger_tiefe {
-        let neu = haenger_tiefe - falz_tiefe;
+    if front + rebate_depth < hanger_depth {
+        let new = hanger_depth - rebate_depth;
         info.push(format!(
-            "Vorderwand auf {neu:.1} mm verstärkt, damit die Aufhängung Platz hat."
+            "Front wall increased to {new:.1} mm to make room for the hanger."
         ));
-        vorne = neu;
+        front = new;
     }
-    let tiefe = vorne + falz_tiefe;
+    let depth = front + rebate_depth;
 
-    // Profil
-    let max_profil = (falz_breite - 4.0).min(tiefe - 1.0).max(0.0);
-    let ps = p.profil_groesse.clamp(0.0, max_profil);
-    if p.profil != Profil::Flach && ps + 1e-9 < p.profil_groesse {
-        warnungen.push(format!("Profilgrösse auf {ps:.1} mm begrenzt."));
+    // Profile
+    let max_profile = (rebate_width - 4.0).min(depth - 1.0).max(0.0);
+    let ps = p.profile_size.clamp(0.0, max_profile);
+    if p.profile != Profile::Flat && ps + 1e-9 < p.profile_size {
+        warnings.push(format!("Profile size limited to {ps:.1} mm."));
     }
-    let profil: Vec<(f64, f64)> = match p.profil {
-        Profil::Flach => vec![],
+    let profile: Vec<(f64, f64)> = match p.profile {
+        Profile::Flat => vec![],
         _ if ps < 0.2 => vec![],
-        Profil::Fase => vec![(0.0, ps), (ps, 0.0)],
-        Profil::Rund => {
-            // Viertelkreis, unterer Teil als 45°-Fase (überhangfrei druckbar)
+        Profile::Chamfer => vec![(0.0, ps), (ps, 0.0)],
+        Profile::Round => {
+            // quarter round; its lower part is a 45° chamfer (printable without overhang)
             let r = ps;
             let k = 1.0 - std::f64::consts::FRAC_1_SQRT_2;
             let mut v = vec![(0.0, 2.0 * k * r)];
@@ -666,183 +671,202 @@ pub fn generate(p: &Params) -> Result<Design, String> {
             v
         }
     };
-    let innenfase = p.innenfase.clamp(0.0, (vorne - 0.6).min(p.ueberdeckung - 0.5)).max(0.0);
+    let inner_chamfer = p
+        .inner_chamfer
+        .clamp(0.0, (front - 0.6).min(p.overlap - 0.5))
+        .max(0.0);
 
-    let m = Mass {
+    let m = Dims {
         ar,
         br,
         aw,
         bw,
         ao,
         bo,
-        vorne,
-        tiefe,
-        innenfase,
-        aussen,
-        innen,
-        profil,
+        front,
+        depth,
+        inner_chamfer,
+        outer,
+        inner,
+        profile,
     };
-    let einzug0 = m.einzug(0.0);
+    let inset0 = m.inset(0.0);
 
-    // ---------------- Teilung des Rahmens ----------------
-    let schwalbe_rahmen = |k: usize| -> Schwalbe {
+    // ---------------- Splitting the frame ----------------
+    let frame_dovetail = |k: usize| -> Dovetail {
         let s_in = if k % 2 == 0 { ar } else { br };
-        let s_out = if k % 2 == 0 { ao } else { bo } - einzug0;
+        let s_out = if k % 2 == 0 { ao } else { bo } - inset0;
         let usable = s_out - s_in - 3.0;
-        let kopf = (usable - 2.0 * p.toleranz).max(4.0);
-        Schwalbe {
+        let head = (usable - 2.0 * p.tolerance).max(4.0);
+        Dovetail {
             s_c: (s_in + s_out) / 2.0,
-            hals: kopf * 0.6,
-            kopf,
-            laenge: (kopf * 0.8).clamp(4.0, 10.0),
-            spiel: p.toleranz,
+            neck: head * 0.6,
+            head,
+            length: (head * 0.8).clamp(4.0, 10.0),
+            clearance: p.tolerance,
         }
     };
-    let schwalben_r: [Schwalbe; 4] = std::array::from_fn(schwalbe_rahmen);
+    let frame_dovetails: [Dovetail; 4] = std::array::from_fn(frame_dovetail);
 
-    let aussen_q_max = viertel(aussen, ao, bo, 0.0);
-    let falz_q = viertel(innen, ar, br, 0.0);
-    let mut teilung = None;
-    for t in TEILUNGEN {
-        let ok = t.iter().all(|&(k0, k1)| {
-            let (w, h) = bbox2(&teil_ringe(&aussen_q_max, Some(&falz_q), k0, k1, &schwalben_r));
-            passt(p, w, h)
+    let outer_q_max = quarter(outer, ao, bo, 0.0);
+    let rebate_q = quarter(inner, ar, br, 0.0);
+    let mut split = None;
+    for s in SPLITS {
+        let ok = s.iter().all(|&(k0, k1)| {
+            let (w, h) = bbox2(&piece_rings(&outer_q_max, Some(&rebate_q), k0, k1, &frame_dovetails));
+            fits(p, w, h)
         });
         if ok {
-            teilung = Some(t);
+            split = Some(s);
             break;
         }
     }
-    let Some(teilung) = teilung else {
+    let Some(split) = split else {
         return Err(format!(
-            "Der Rahmen ({:.0} x {:.0} mm) ist auch in 4 Teilen zu gross für das Druckbett.",
+            "The frame ({:.0} x {:.0} mm) is too large for the print bed even in 4 pieces.",
             2.0 * ao,
             2.0 * bo
         ));
     };
-    let schnitte = schnitt_achsen(teilung);
-    if teilung.len() > 1 {
+    let cuts = cut_axes(split);
+    if split.len() > 1 {
         info.push(format!(
-            "Rahmen wird in {} Teile mit Schwalbenschwanz-Verbindungen geteilt.",
-            teilung.len()
+            "The frame is split into {} pieces joined by dovetails.",
+            split.len()
         ));
     }
 
-    // ---------------- Standfüsse (Position) ----------------
-    let fuss_breite;
-    let mut fuss_x: Vec<f64> = Vec::new();
-    if p.standfuss == Standfuss::Steckfuesse {
-        let ecke = match aussen {
-            Umriss::Rechteck | Umriss::Ellipse => 0.0,
-            Umriss::Rund(r) => r,
-            Umriss::Achteck(c) => c,
+    // ---------------- Feet (position) ----------------
+    let foot_width;
+    let mut foot_x: Vec<f64> = Vec::new();
+    if p.stand == Stand::ClipOnFeet {
+        let corner = match outer {
+            Outline::Rect | Outline::Ellipse => 0.0,
+            Outline::Rounded(r) => r,
+            Outline::Octagon(c) => c,
         };
-        let fb = 20.0;
-        let fx = ao - ecke - fb / 2.0 - 4.0;
-        if matches!(aussen, Umriss::Ellipse) || fx < fb / 2.0 + 15.0 {
-            fuss_breite = 30.0;
-            fuss_x.push(0.0);
+        let fw = 20.0;
+        let fx = ao - corner - fw / 2.0 - 4.0;
+        if matches!(outer, Outline::Ellipse) || fx < fw / 2.0 + 15.0 {
+            foot_width = 30.0;
+            foot_x.push(0.0);
         } else {
-            fuss_breite = fb;
-            fuss_x.push(-fx);
-            fuss_x.push(fx);
+            foot_width = fw;
+            foot_x.push(-fx);
+            foot_x.push(fx);
         }
     } else {
-        fuss_breite = 0.0;
+        foot_width = 0.0;
     }
 
-    // ---------------- Aufhängung (Position) ----------------
-    let mut haenger: Vec<Haenger> = Vec::new();
-    if p.aufhaengung != Aufhaengung::Keine {
-        let aq = &aussen_q_max;
-        let iq = &falz_q;
-        let zwei = schnitte[1] || 2.0 * ao > 300.0;
-        let xs: Vec<f64> = if zwei { vec![-ar / 2.0, ar / 2.0] } else { vec![0.0] };
+    // ---------------- Hanger (position) ----------------
+    let mut hangers: Vec<HangerFeature> = Vec::new();
+    if p.hanger != Hanger::None {
+        let oq = &outer_q_max;
+        let iq = &rebate_q;
+        let two = cuts[1] || 2.0 * ao > 300.0;
+        let xs: Vec<f64> = if two { vec![-ar / 2.0, ar / 2.0] } else { vec![0.0] };
         let mut ok = true;
-        let mut neue = Vec::new();
+        let mut new = Vec::new();
         for &cx in &xs {
-            let (hw, hoehe) = match p.aufhaengung {
-                Aufhaengung::Schluesselloch => (SL_KOPF_R, SL_WEG + 2.0 * SL_KOPF_R),
+            let (hw, height) = match p.hanger {
+                Hanger::Keyhole => (KH_HEAD_R, KH_TRAVEL + 2.0 * KH_HEAD_R),
                 _ => {
-                    let len = if zwei { (ar * 0.3).min(30.0) } else { (ar * 0.6).min(50.0) };
-                    (len / 2.0 + 2.5, ZA_OEFFNUNG_H + ZA_KOPFRAUM)
+                    let len = if two { (ar * 0.3).min(30.0) } else { (ar * 0.6).min(50.0) };
+                    (len / 2.0 + 2.5, ST_OPENING_H + ST_HEAD_ROOM)
                 }
             };
-            let samples: Vec<f64> = (0..=8).map(|i| cx - hw - WAND + (2.0 * (hw + WAND)) * i as f64 / 8.0).collect();
-            let y_in = samples.iter().map(|&x| y_bei_x(iq, x)).fold(f64::NEG_INFINITY, f64::max);
-            let y_out = samples.iter().map(|&x| y_bei_x(aq, x)).fold(f64::INFINITY, f64::min);
-            if y_out - y_in < hoehe + 2.0 * WAND {
+            let samples: Vec<f64> = (0..=8)
+                .map(|i| cx - hw - WALL + (2.0 * (hw + WALL)) * i as f64 / 8.0)
+                .collect();
+            let y_in = samples
+                .iter()
+                .map(|&x| y_at_x(iq, x))
+                .fold(f64::NEG_INFINITY, f64::max);
+            let y_out = samples
+                .iter()
+                .map(|&x| y_at_x(oq, x))
+                .fold(f64::INFINITY, f64::min);
+            if y_out - y_in < height + 2.0 * WALL {
                 ok = false;
                 break;
             }
             let yc = (y_in + y_out) / 2.0;
-            neue.push(match p.aufhaengung {
-                Aufhaengung::Schluesselloch => Haenger::Schluessel {
+            new.push(match p.hanger {
+                Hanger::Keyhole => HangerFeature::Keyhole {
                     cx,
-                    yb: yc - SL_WEG / 2.0,
-                    yt: yc + SL_WEG / 2.0,
+                    yb: yc - KH_TRAVEL / 2.0,
+                    yt: yc + KH_TRAVEL / 2.0,
                 },
                 _ => {
                     let len = 2.0 * (hw - 2.5);
-                    let y0 = yc - hoehe / 2.0;
-                    Haenger::Zacken {
+                    let y0 = yc - height / 2.0;
+                    HangerFeature::Sawtooth {
                         cx,
                         y0,
-                        y1: y0 + ZA_OEFFNUNG_H,
+                        y1: y0 + ST_OPENING_H,
                         len,
                     }
                 }
             });
         }
         if ok {
-            haenger = neue;
+            hangers = new;
             info.push(format!(
-                "Aufhängung: {} x {} an der oberen Leiste.",
-                haenger.len(),
-                p.aufhaengung.name()
+                "Hanger: {} x {} in the top rail.",
+                hangers.len(),
+                p.hanger.name()
             ));
         } else {
-            warnungen.push(
-                "Die obere Rahmenleiste ist zu schmal für die gewählte Aufhängung – \
-                 bitte Rahmen breiter wählen. Aufhängung wurde weggelassen."
+            warnings.push(
+                "The top rail is too narrow for the selected hanger – \
+                 please choose a wider frame. The hanger was omitted."
                     .into(),
             );
         }
     }
 
-    // ---------------- Zapfen für Drehriegel ----------------
-    let zapfen = zapfen_positionen(&m, &schnitte, &schwalben_r, &haenger, &fuss_x, fuss_breite, &mut warnungen);
+    // ---------------- Pegs for the turn buttons ----------------
+    let pegs = peg_positions(
+        &m,
+        &cuts,
+        &frame_dovetails,
+        &hangers,
+        &foot_x,
+        foot_width,
+        &mut warnings,
+    );
 
-    // ---------------- Rahmenteile ----------------
+    // ---------------- Frame pieces ----------------
     let mut parts = Vec::new();
-    for (ti, &(k0, k1)) in teilung.iter().enumerate() {
-        let meine_haenger: Vec<Haenger> = haenger
+    for (pi, &(k0, k1)) in split.iter().enumerate() {
+        let my_hangers: Vec<HangerFeature> = hangers
             .iter()
             .copied()
-            .filter(|h| teil_enthaelt(k0, k1, h.mitte()))
+            .filter(|h| piece_contains(k0, k1, h.center()))
             .collect();
-        let mut zs = vec![0.0, m.tiefe, m.vorne];
-        if m.innenfase > 0.0 {
-            zs.push(m.innenfase);
+        let mut zs = vec![0.0, m.depth, m.front];
+        if m.inner_chamfer > 0.0 {
+            zs.push(m.inner_chamfer);
         }
-        zs.extend(m.profil.iter().map(|x| x.0));
-        for h in &meine_haenger {
-            zs.extend(h.z_ebenen(m.tiefe));
+        zs.extend(m.profile.iter().map(|x| x.0));
+        for h in &my_hangers {
+            zs.extend(h.z_planes(m.depth));
         }
-        zs.retain(|&z| z >= 0.0 && z <= m.tiefe);
+        zs.retain(|&z| z >= 0.0 && z <= m.depth);
         zs.sort_by(|a, b| a.partial_cmp(b).unwrap());
         zs.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
 
-        let ringe = |z: f64, zm: f64| -> Vec<Vec<P2>> {
-            let oq = viertel(m.aussen, m.ao, m.bo, -m.einzug(z));
-            let iq = if zm < m.vorne {
-                viertel(m.innen, m.aw, m.bw, (m.innenfase - z).max(0.0))
+        let rings = |z: f64, zm: f64| -> Vec<Vec<P2>> {
+            let oq = quarter(m.outer, m.ao, m.bo, -m.inset(z));
+            let iq = if zm < m.front {
+                quarter(m.inner, m.aw, m.bw, (m.inner_chamfer - z).max(0.0))
             } else {
-                viertel(m.innen, m.ar, m.br, 0.0)
+                quarter(m.inner, m.ar, m.br, 0.0)
             };
-            let mut rs = teil_ringe(&oq, Some(&iq), k0, k1, &schwalben_r);
-            for h in &meine_haenger {
-                if let Some(r) = h.ring(m.tiefe, z, zm) {
+            let mut rs = piece_rings(&oq, Some(&iq), k0, k1, &frame_dovetails);
+            for h in &my_hangers {
+                if let Some(r) = h.ring(m.depth, z, zm) {
                     rs.push(rev(r));
                 }
             }
@@ -855,116 +879,112 @@ pub fn generate(p: &Params) -> Result<Design, String> {
             layers.push(Layer {
                 z0,
                 z1,
-                rings0: ringe(z0, zm),
-                rings1: ringe(z1, zm),
+                rings0: rings(z0, zm),
+                rings1: rings(z1, zm),
             });
         }
-        for z in zapfen.iter().filter(|z| teil_enthaelt(k0, k1, **z)) {
-            layers.extend(zapfen_layers(*z, m.tiefe));
+        for c in pegs.iter().filter(|c| piece_contains(k0, k1, **c)) {
+            layers.extend(peg_layers(*c, m.depth));
         }
         let mut mesh = build_mesh(&layers);
         mesh.center_on_bed();
-        auf_bett_drehen(p, &mut mesh);
-        let name = if teilung.len() == 1 {
-            "Rahmen".to_string()
-        } else {
-            format!("Rahmen Teil {} – {}", ti + 1, teil_name(k0, k1))
-        };
+        rotate_to_fit(p, &mut mesh);
+        let single = split.len() == 1;
         parts.push(Part {
-            datei: if teilung.len() == 1 {
-                "rahmen.stl".into()
+            name: if single {
+                "Frame".to_string()
             } else {
-                format!("rahmen_teil_{}.stl", ti + 1)
+                format!("Frame piece {} – {}", pi + 1, piece_name(k0, k1))
             },
-            name,
+            file: if single {
+                "frame.stl".into()
+            } else {
+                format!("frame_piece_{}.stl", pi + 1)
+            },
             mesh,
         });
     }
 
-    // ---------------- Rückwand ----------------
+    // ---------------- Back panel ----------------
     let ap = ar - 0.3;
     let bp = br - 0.3;
-    let rw_q = viertel(innen, ap, bp, 0.0);
-    let schwalben_rw: [Schwalbe; 4] = std::array::from_fn(|k| {
+    let bp_q = quarter(inner, ap, bp, 0.0);
+    let bp_dovetails: [Dovetail; 4] = std::array::from_fn(|k| {
         let s_out = if k % 2 == 0 { ap } else { bp };
-        let kopf = (s_out * 0.35).min(14.0);
-        Schwalbe {
+        let head = (s_out * 0.35).min(14.0);
+        Dovetail {
             s_c: s_out / 2.0,
-            hals: kopf * 0.6,
-            kopf,
-            laenge: (kopf * 0.7).min(9.0),
-            spiel: p.toleranz,
+            neck: head * 0.6,
+            head,
+            length: (head * 0.7).min(9.0),
+            clearance: p.tolerance,
         }
     });
-    let mut rw_teilung = None;
-    for t in TEILUNGEN {
-        if t.iter().all(|&(k0, k1)| {
-            let (w, h) = bbox2(&teil_ringe(&rw_q, None, k0, k1, &schwalben_rw));
-            passt(p, w, h)
+    let mut bp_split = None;
+    for s in SPLITS {
+        if s.iter().all(|&(k0, k1)| {
+            let (w, h) = bbox2(&piece_rings(&bp_q, None, k0, k1, &bp_dovetails));
+            fits(p, w, h)
         }) {
-            rw_teilung = Some(t);
+            bp_split = Some(s);
             break;
         }
     }
-    let rw_teilung = rw_teilung.ok_or("Rückwand zu gross für das Druckbett.")?;
-    for (ti, &(k0, k1)) in rw_teilung.iter().enumerate() {
-        let rings = teil_ringe(&rw_q, None, k0, k1, &schwalben_rw);
-        let mut mesh = build_mesh(&[Layer::prism(0.0, p.rueckwand_dicke, rings)]);
+    let bp_split = bp_split.ok_or("The back panel is too large for the print bed.")?;
+    for (pi, &(k0, k1)) in bp_split.iter().enumerate() {
+        let rings = piece_rings(&bp_q, None, k0, k1, &bp_dovetails);
+        let mut mesh = build_mesh(&[Layer::prism(0.0, p.back_panel_thickness, rings)]);
         mesh.center_on_bed();
-        auf_bett_drehen(p, &mut mesh);
-        let (name, datei) = if rw_teilung.len() == 1 {
-            ("Rückwand".to_string(), "rueckwand.stl".to_string())
+        rotate_to_fit(p, &mut mesh);
+        let (name, file) = if bp_split.len() == 1 {
+            ("Back panel".to_string(), "back_panel.stl".to_string())
         } else {
             (
-                format!("Rückwand Teil {} – {}", ti + 1, teil_name(k0, k1)),
-                format!("rueckwand_teil_{}.stl", ti + 1),
+                format!("Back panel piece {} – {}", pi + 1, piece_name(k0, k1)),
+                format!("back_panel_piece_{}.stl", pi + 1),
             )
         };
-        parts.push(Part {
-            name,
-            datei,
-            mesh,
-        });
+        parts.push(Part { name, file, mesh });
     }
 
-    // ---------------- Drehriegel ----------------
-    let riegel = drehriegel_mesh();
-    let mut riegel_platte = Mesh::default();
-    let spalten = 4usize;
-    for i in 0..zapfen.len() {
-        let (r, c) = (i / spalten, i % spalten);
-        riegel_platte.append(&riegel, [c as f64 * 22.0, r as f64 * 14.0, 0.0]);
+    // ---------------- Turn buttons ----------------
+    let button = turn_button_mesh();
+    let mut button_plate = Mesh::default();
+    let columns = 4usize;
+    for i in 0..pegs.len() {
+        let (r, c) = (i / columns, i % columns);
+        button_plate.append(&button, [c as f64 * 22.0, r as f64 * 14.0, 0.0]);
     }
-    riegel_platte.center_on_bed();
+    button_plate.center_on_bed();
     parts.push(Part {
-        name: format!("Drehriegel ({} Stück)", zapfen.len()),
-        datei: "drehriegel.stl".into(),
-        mesh: riegel_platte,
+        name: format!("Turn buttons ({} pcs)", pegs.len()),
+        file: "turn_buttons.stl".into(),
+        mesh: button_plate,
     });
 
-    // ---------------- Standfüsse ----------------
-    if !fuss_x.is_empty() {
-        let rings = fuss_profil(m.tiefe, p.neigung.clamp(0.0, 35.0), 2.0 * m.bo);
-        let fuss = build_mesh(&[Layer::prism(0.0, fuss_breite, rings)]);
-        let (lo, hi) = fuss.bbox();
-        let mut platte = Mesh::default();
-        for i in 0..fuss_x.len() {
-            platte.append(&fuss, [0.0, i as f64 * (hi[1] - lo[1] + 6.0), 0.0]);
+    // ---------------- Feet ----------------
+    if !foot_x.is_empty() {
+        let rings = foot_profile(m.depth, p.tilt.clamp(0.0, 35.0), 2.0 * m.bo);
+        let foot = build_mesh(&[Layer::prism(0.0, foot_width, rings)]);
+        let (lo, hi) = foot.bbox();
+        let mut plate = Mesh::default();
+        for i in 0..foot_x.len() {
+            plate.append(&foot, [0.0, i as f64 * (hi[1] - lo[1] + 6.0), 0.0]);
         }
-        platte.center_on_bed();
+        plate.center_on_bed();
         parts.push(Part {
-            name: format!("Standfuss ({} Stück)", fuss_x.len()),
-            datei: "standfuesse.stl".into(),
-            mesh: platte,
+            name: format!("Stand feet ({} pcs)", foot_x.len()),
+            file: "stand_feet.stl".into(),
+            mesh: plate,
         });
     }
 
-    // Selbstprüfung: alle Netze müssen geschlossen sein
+    // Self check: all meshes must be closed
     for part in &parts {
-        let offen = part.mesh.open_edges();
-        if offen > 0 || part.mesh.volume() <= 0.0 {
-            warnungen.push(format!(
-                "Interner Hinweis: {} hat {offen} offene Kanten – bitte im Slicer reparieren lassen.",
+        let open = part.mesh.open_edges();
+        if open > 0 || part.mesh.volume() <= 0.0 {
+            warnings.push(format!(
+                "Internal note: {} has {open} open edges – let your slicer repair it.",
                 part.name
             ));
         }
@@ -974,104 +994,110 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     info.insert(
         0,
         format!(
-            "Aussenmass {:.1} x {:.1} mm, Tiefe {:.1} mm (+{:.1} mm Riegel)",
+            "Outer size {:.1} x {:.1} mm, depth {:.1} mm (+{:.1} mm turn buttons)",
             2.0 * ao,
             2.0 * bo,
-            m.tiefe,
-            RIEGEL_DICKE + 0.3 + ZAPFEN_KOPF_H
+            m.depth,
+            BUTTON_THICKNESS + 0.3 + PEG_HEAD_H
         ),
     );
     info.insert(
         1,
         format!(
-            "Sichtausschnitt {:.1} x {:.1} mm, Falz {:.1} x {:.1} x {:.1} mm",
+            "Visible window {:.1} x {:.1} mm, rebate {:.1} x {:.1} x {:.1} mm",
             2.0 * aw,
             2.0 * bw,
             2.0 * ar,
             2.0 * br,
-            falz_tiefe
+            rebate_depth
         ),
     );
 
-    let anleitung = anleitung(p, &m, &parts, &zapfen, teilung.len(), rw_teilung.len(), &haenger, fuss_x.len());
+    let instructions = instructions(
+        p,
+        &m,
+        &parts,
+        &pegs,
+        split.len(),
+        bp_split.len(),
+        &hangers,
+        foot_x.len(),
+    );
 
     Ok(Design {
         parts,
-        warnungen,
+        warnings,
         info,
-        anleitung,
+        instructions,
     })
 }
 
-fn auf_bett_drehen(p: &Params, mesh: &mut Mesh) {
+fn rotate_to_fit(p: &Params, mesh: &mut Mesh) {
     let (lo, hi) = mesh.bbox();
     let (w, h) = (hi[0] - lo[0], hi[1] - lo[1]);
-    if w > p.druckbett_x - BETT_RAND || h > p.druckbett_y - BETT_RAND {
+    if w > p.bed_x - BED_MARGIN || h > p.bed_y - BED_MARGIN {
         mesh.rotate_z90();
         mesh.center_on_bed();
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn zapfen_positionen(
-    m: &Mass,
-    schnitte: &[bool; 4],
-    schwalben: &[Schwalbe; 4],
-    haenger: &[Haenger],
-    fuss_x: &[f64],
-    fuss_breite: f64,
-    warnungen: &mut Vec<String>,
+fn peg_positions(
+    m: &Dims,
+    cuts: &[bool; 4],
+    dovetails: &[Dovetail; 4],
+    hangers: &[HangerFeature],
+    foot_x: &[f64],
+    foot_width: f64,
+    warnings: &mut Vec<String>,
 ) -> Vec<P2> {
-    let oval = matches!(m.innen, Umriss::Ellipse);
-    let d = ZAPFEN_ABSTAND;
+    let oval = matches!(m.inner, Outline::Ellipse);
+    let d = PEG_OFFSET;
     let mut res = Vec::new();
-    // Seiten: (Achse, halbe Länge der Seite)
     for k in 0..4usize {
         let half = if k % 2 == 0 { m.br } else { m.ar };
-        let nutzbar = if oval { half * 0.6 } else { half - 9.0 };
+        let usable = if oval { half * 0.6 } else { half - 9.0 };
         let mut n = ((2.0 * half / 110.0).round() as usize).max(1);
-        if schnitte[k] && n % 2 == 1 {
+        if cuts[k] && n % 2 == 1 {
             n += 1;
         }
-        // Sperrzonen entlang der Seite
-        let mut sperr: Vec<(f64, f64)> = Vec::new();
-        if schnitte[k] {
-            let l = schwalben[k].laenge + 9.0;
-            sperr.push((-l, l));
+        // keep-out zones along the side
+        let mut blocked: Vec<(f64, f64)> = Vec::new();
+        if cuts[k] {
+            let l = dovetails[k].length + 9.0;
+            blocked.push((-l, l));
         }
         if k == 1 {
-            for h in haenger {
-                let c = h.mitte()[0];
-                let w = h.halbe_breite() + RIEGEL_R + 3.0;
-                sperr.push((c - w, c + w));
+            for h in hangers {
+                let c = h.center()[0];
+                let w = h.half_width() + BUTTON_R + 3.0;
+                blocked.push((c - w, c + w));
             }
         }
         if k == 3 {
-            for &fx in fuss_x {
-                let w = fuss_breite / 2.0 + RIEGEL_R + 4.0;
-                sperr.push((fx - w, fx + w));
+            for &fx in foot_x {
+                let w = foot_width / 2.0 + BUTTON_R + 4.0;
+                blocked.push((fx - w, fx + w));
             }
         }
-        let frei = |s: f64| s.abs() <= nutzbar && sperr.iter().all(|&(a, b)| s < a || s > b);
+        let free = |s: f64| s.abs() <= usable && blocked.iter().all(|&(a, b)| s < a || s > b);
         for i in 0..n {
             let s0 = (i as f64 + 0.5) / n as f64 * 2.0 * half - half;
-            let mut gefunden = None;
+            let mut found = None;
             for step in 0..200 {
                 let delta = (step / 2) as f64 * 2.0 * if step % 2 == 0 { 1.0 } else { -1.0 };
                 let s = s0 + delta;
-                if frei(s) {
-                    gefunden = Some(s);
+                if free(s) {
+                    found = Some(s);
                     break;
                 }
             }
-            let Some(s) = gefunden else {
-                warnungen.push("Ein Drehriegel konnte nicht platziert werden.".into());
+            let Some(s) = found else {
+                warnings.push("A turn button could not be placed.".into());
                 continue;
             };
-            // Koordinate entlang der Seite -> Punkt
-            let (u, t) = achse(k);
+            let (u, t) = axis(k);
             let pos = if oval {
-                // Punkt auf Ellipse: Parameter entlang t
                 let (a, b) = (m.ar, m.br);
                 let (x, y) = if k % 2 == 0 {
                     let y = s * t[1];
@@ -1087,10 +1113,7 @@ fn zapfen_positionen(
                 [x + d * nrm[0] / l, y + d * nrm[1] / l]
             } else {
                 let base = if k % 2 == 0 { m.ar } else { m.br };
-                [
-                    u[0] * (base + d) + t[0] * s,
-                    u[1] * (base + d) + t[1] * s,
-                ]
+                [u[0] * (base + d) + t[0] * s, u[1] * (base + d) + t[1] * s]
             };
             res.push(pos);
         }
@@ -1099,114 +1122,113 @@ fn zapfen_positionen(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn anleitung(
+fn instructions(
     p: &Params,
-    m: &Mass,
+    m: &Dims,
     parts: &[Part],
-    zapfen: &[P2],
-    rahmen_teile: usize,
-    rw_teile: usize,
-    haenger: &[Haenger],
-    fuesse: usize,
+    pegs: &[P2],
+    frame_pieces: usize,
+    bp_pieces: usize,
+    hangers: &[HangerFeature],
+    feet: usize,
 ) -> String {
     let mut s = String::new();
-    s += "BILDERRAHMEN – DRUCK- UND MONTAGEANLEITUNG\n";
-    s += "==========================================\n\n";
+    s += "PICTURE FRAME – PRINTING AND ASSEMBLY INSTRUCTIONS\n";
+    s += "==================================================\n\n";
     s += &format!(
-        "Bild: {:.0} x {:.0} mm   Form: {}   Profil: {}\n",
-        p.bild_breite,
-        p.bild_hoehe,
-        p.form.name(),
-        p.profil.name()
+        "Picture: {:.0} x {:.0} mm   Shape: {}   Profile: {}\n",
+        p.picture_width,
+        p.picture_height,
+        p.shape.name(),
+        p.profile.name()
     );
     s += &format!(
-        "Aussenmass: {:.1} x {:.1} mm, Rahmentiefe: {:.1} mm\n\n",
+        "Outer size: {:.1} x {:.1} mm, frame depth: {:.1} mm\n\n",
         2.0 * m.ao,
         2.0 * m.bo,
-        m.tiefe
+        m.depth
     );
-    s += "DATEIEN\n";
+    s += "FILES\n";
     for part in parts {
         let (lo, hi) = part.mesh.bbox();
         s += &format!(
             "  {:<24} {}  ({:.0} x {:.0} x {:.1} mm)\n",
-            part.datei,
+            part.file,
             part.name,
             hi[0] - lo[0],
             hi[1] - lo[1],
             hi[2] - lo[2]
         );
     }
-    s += "\nDRUCKEN\n";
-    s += "  * Alle Teile sind bereits in Druckrichtung ausgerichtet – keine Stützen nötig.\n";
-    s += "  * Rahmen liegt mit der Sichtseite auf dem Bett (glatte Front).\n";
-    s += "  * Empfehlung: PLA/PETG, 0.2 mm Schichthöhe, 3 Perimeter, 15–20 % Infill.\n";
-    s += "  * Drehriegel und Zapfen: mindestens 3 Perimeter bzw. 100 % Infill für die Zapfen.\n";
-    if rahmen_teile > 1 || rw_teile > 1 {
+    s += "\nPRINTING\n";
+    s += "  * All parts are already oriented for printing – no supports needed.\n";
+    s += "  * The frame lies face down on the bed (smooth front).\n";
+    s += "  * Recommended: PLA/PETG, 0.2 mm layer height, 3 perimeters, 15–20 % infill.\n";
+    s += "  * Turn buttons and pegs: at least 3 perimeters, 100 % infill for the pegs.\n";
+    if frame_pieces > 1 || bp_pieces > 1 {
         s += &format!(
-            "  * Schwalbenschwanz-Passung mit {:.2} mm Spiel. Bei zu strammem Sitz \
-             Toleranz erhöhen oder Elefantenfuss-Kompensation im Slicer aktivieren.\n",
-            p.toleranz
+            "  * Dovetail fit with {:.2} mm clearance. If too tight, increase the tolerance \
+             or enable elephant's-foot compensation in your slicer.\n",
+            p.tolerance
         );
     }
-    s += "\nZUSAMMENBAU (ohne Werkzeug, ohne Kleber)\n";
+    s += "\nASSEMBLY (no tools, no glue)\n";
     let mut n = 1;
-    if rahmen_teile > 1 {
+    if frame_pieces > 1 {
         s += &format!(
-            "  {n}. Rahmenteile mit der Sichtseite nach unten auf eine ebene Fläche legen und \
-             die Schwalbenschwänze von oben senkrecht ineinanderschieben.\n"
+            "  {n}. Lay the frame pieces face down on a flat surface and push the dovetails \
+             together vertically from above.\n"
         );
         n += 1;
     }
-    if p.glas_dicke > 0.0 {
+    if p.glass_thickness > 0.0 {
         s += &format!(
-            "  {n}. Glas/Acrylglas ({:.0} x {:.0} mm, {:.1} mm) in die Falz legen.\n",
-            p.bild_breite, p.bild_hoehe, p.glas_dicke
+            "  {n}. Place the glass/acrylic ({:.0} x {:.0} mm, {:.1} mm) in the rebate.\n",
+            p.picture_width, p.picture_height, p.glass_thickness
         );
         n += 1;
     }
-    s += &format!("  {n}. Bild mit der Bildseite nach unten einlegen.\n");
+    s += &format!("  {n}. Insert the picture face down.\n");
     n += 1;
-    if rw_teile > 1 {
+    if bp_pieces > 1 {
         s += &format!(
-            "  {n}. Rückwandteile über die Schwalbenschwänze verbinden und auf das Bild legen.\n"
+            "  {n}. Join the back panel pieces with their dovetails and lay them on the picture.\n"
         );
     } else {
-        s += &format!("  {n}. Rückwand auf das Bild legen (bündig mit der Rahmenrückseite).\n");
+        s += &format!("  {n}. Lay the back panel on the picture (flush with the back of the frame).\n");
     }
     n += 1;
     s += &format!(
-        "  {n}. {} Drehriegel mit dem Loch auf die geschlitzten Zapfen drücken, bis sie einrasten,\n\
-         \x20    und über die Rückwand drehen. Zum Öffnen einfach zurückdrehen.\n",
-        zapfen.len()
+        "  {n}. Press the {} turn buttons onto the slotted pegs until they snap in,\n\
+         \x20    then turn them over the back panel. Turn them back to open.\n",
+        pegs.len()
     );
     n += 1;
-    if !haenger.is_empty() {
-        let txt = match haenger[0] {
-            Haenger::Schluessel { .. } => {
-                "Nagel- oder Schraubenkopf (max. 7.5 mm Ø, Schaft max. 3.2 mm Ø) \
-                 ca. 4 mm aus der Wand stehen lassen, in die runde Öffnung stecken \
-                 und den Rahmen nach unten ziehen."
+    if !hangers.is_empty() {
+        let txt = match hangers[0] {
+            HangerFeature::Keyhole { .. } => {
+                "Leave a nail or screw head (max. 7.5 mm head, max. 3.2 mm shank) \
+                 protruding about 4 mm from the wall, insert it into the round opening \
+                 and pull the frame down."
             }
-            Haenger::Zacken { .. } => {
-                "Nagel ca. 4–5 mm aus der Wand stehen lassen, Rahmen mit der Öffnung \
-                 darüberführen und in einer Zacke einrasten lassen (Feinjustierung der \
-                 Neigung über die Zackenwahl)."
+            HangerFeature::Sawtooth { .. } => {
+                "Leave a nail protruding about 4–5 mm from the wall, guide the opening \
+                 over it and let it rest in one of the teeth (pick a tooth to level the frame)."
             }
         };
-        let mehr = if haenger.len() > 1 {
-            format!(" Zwei Aufhängepunkte im Abstand von {:.0} mm.", m.ar)
+        let more = if hangers.len() > 1 {
+            format!(" Two hanging points, {:.0} mm apart.", m.ar)
         } else {
             String::new()
         };
-        s += &format!("  {n}. Aufhängen: {txt}{mehr}\n");
+        s += &format!("  {n}. Hanging: {txt}{more}\n");
         n += 1;
     }
-    if fuesse > 0 {
+    if feet > 0 {
         s += &format!(
-            "  {n}. Aufstellen: {} Standfuss/-füsse von unten auf die untere Rahmenleiste stecken \
-             (Neigung {:.0}°).\n",
-            fuesse, p.neigung
+            "  {n}. Standing: push the {} stand foot/feet onto the bottom rail from below \
+             (tilt {:.0}°).\n",
+            feet, p.tilt
         );
     }
     s
@@ -1217,16 +1239,16 @@ mod tests {
     use super::*;
 
     fn check(p: &Params) -> Design {
-        let d = generate(p).expect("Design");
+        let d = generate(p).expect("design");
         for part in &d.parts {
-            assert_eq!(part.mesh.open_edges(), 0, "{} nicht geschlossen", part.name);
-            assert!(part.mesh.volume() > 0.0, "{} Volumen", part.name);
+            assert_eq!(part.mesh.open_edges(), 0, "{} is not closed", part.name);
+            assert!(part.mesh.volume() > 0.0, "{} volume", part.name);
             let (lo, hi) = part.mesh.bbox();
             assert!(lo[2].abs() < 1e-9);
             let (w, h) = (hi[0] - lo[0], hi[1] - lo[1]);
             assert!(
-                w <= p.druckbett_x && h <= p.druckbett_y,
-                "{} passt nicht aufs Bett: {w} x {h}",
+                w <= p.bed_x && h <= p.bed_y,
+                "{} does not fit the bed: {w} x {h}",
                 part.name
             );
         }
@@ -1234,22 +1256,23 @@ mod tests {
     }
 
     #[test]
-    fn standard() {
+    fn default_design() {
         let d = check(&Params::default());
-        assert_eq!(d.parts[0].name, "Rahmen");
+        assert_eq!(d.parts[0].name, "Frame");
+        assert!(d.warnings.is_empty(), "{:?}", d.warnings);
     }
 
     #[test]
-    fn alle_varianten() {
-        for form in Rahmenform::ALLE {
-            for profil in Profil::ALLE {
-                for auf in Aufhaengung::ALLE {
-                    for fuss in Standfuss::ALLE {
+    fn all_variants() {
+        for shape in FrameShape::ALL {
+            for profile in Profile::ALL {
+                for hanger in Hanger::ALL {
+                    for stand in Stand::ALL {
                         let p = Params {
-                            form,
-                            profil,
-                            aufhaengung: auf,
-                            standfuss: fuss,
+                            shape,
+                            profile,
+                            hanger,
+                            stand,
                             ..Params::default()
                         };
                         check(&p);
@@ -1260,18 +1283,18 @@ mod tests {
     }
 
     #[test]
-    fn gross_geteilt() {
+    fn large_split() {
         for (w, h) in [(210.0, 150.0), (150.0, 210.0), (210.0, 297.0), (300.0, 200.0)] {
-            for form in Rahmenform::ALLE {
+            for shape in FrameShape::ALL {
                 let p = Params {
-                    bild_breite: w,
-                    bild_hoehe: h,
-                    form,
-                    standfuss: Standfuss::Steckfuesse,
+                    picture_width: w,
+                    picture_height: h,
+                    shape,
+                    stand: Stand::ClipOnFeet,
                     ..Params::default()
                 };
                 let d = check(&p);
-                assert!(d.parts.iter().filter(|x| x.datei.starts_with("rahmen")).count() > 1);
+                assert!(d.parts.iter().filter(|x| x.file.starts_with("frame")).count() > 1);
             }
         }
     }

@@ -1,158 +1,154 @@
-//! Alle vom Benutzer einstellbaren Parameter.
+//! All user-adjustable parameters.
 
 use serde::{Deserialize, Serialize};
 
-/// Grundform (Umriss) des Rahmens.
+/// Outline shape of the frame.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Rahmenform {
-    Rechteck,
-    Abgerundet,
-    Achteck,
+pub enum FrameShape {
+    Rectangle,
+    Rounded,
+    Octagon,
     Oval,
 }
 
-impl Rahmenform {
-    pub const ALLE: [Rahmenform; 4] = [
-        Rahmenform::Rechteck,
-        Rahmenform::Abgerundet,
-        Rahmenform::Achteck,
-        Rahmenform::Oval,
+impl FrameShape {
+    pub const ALL: [FrameShape; 4] = [
+        FrameShape::Rectangle,
+        FrameShape::Rounded,
+        FrameShape::Octagon,
+        FrameShape::Oval,
     ];
     pub fn name(self) -> &'static str {
         match self {
-            Rahmenform::Rechteck => "Rechteckig",
-            Rahmenform::Abgerundet => "Abgerundete Ecken",
-            Rahmenform::Achteck => "Achteckig",
-            Rahmenform::Oval => "Oval",
+            FrameShape::Rectangle => "Rectangular",
+            FrameShape::Rounded => "Rounded corners",
+            FrameShape::Octagon => "Octagonal",
+            FrameShape::Oval => "Oval",
         }
     }
 }
 
-/// Profil der vorderen Aussenkante.
+/// Profile of the front outer edge.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Profil {
-    Flach,
-    Fase,
-    Rund,
+pub enum Profile {
+    Flat,
+    Chamfer,
+    Round,
 }
 
-impl Profil {
-    pub const ALLE: [Profil; 3] = [Profil::Flach, Profil::Fase, Profil::Rund];
+impl Profile {
+    pub const ALL: [Profile; 3] = [Profile::Flat, Profile::Chamfer, Profile::Round];
     pub fn name(self) -> &'static str {
         match self {
-            Profil::Flach => "Flach (kantig)",
-            Profil::Fase => "Fase 45°",
-            Profil::Rund => "Abgerundet",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Aufhaengung {
-    Keine,
-    Schluesselloch,
-    Zackenleiste,
-}
-
-impl Aufhaengung {
-    pub const ALLE: [Aufhaengung; 3] = [
-        Aufhaengung::Keine,
-        Aufhaengung::Schluesselloch,
-        Aufhaengung::Zackenleiste,
-    ];
-    pub fn name(self) -> &'static str {
-        match self {
-            Aufhaengung::Keine => "Keine",
-            Aufhaengung::Schluesselloch => "Schlüsselloch (integriert)",
-            Aufhaengung::Zackenleiste => "Zackenaufhänger (integriert)",
+            Profile::Flat => "Flat (square)",
+            Profile::Chamfer => "45° chamfer",
+            Profile::Round => "Rounded",
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub enum Standfuss {
-    Keiner,
-    Steckfuesse,
+pub enum Hanger {
+    None,
+    Keyhole,
+    Sawtooth,
 }
 
-impl Standfuss {
-    pub const ALLE: [Standfuss; 2] = [Standfuss::Keiner, Standfuss::Steckfuesse];
+impl Hanger {
+    pub const ALL: [Hanger; 3] = [Hanger::None, Hanger::Keyhole, Hanger::Sawtooth];
     pub fn name(self) -> &'static str {
         match self {
-            Standfuss::Keiner => "Kein Standfuss",
-            Standfuss::Steckfuesse => "Steckfüsse (aufsteckbar)",
+            Hanger::None => "None",
+            Hanger::Keyhole => "Keyhole (integrated)",
+            Hanger::Sawtooth => "Sawtooth hanger (integrated)",
         }
     }
 }
 
-/// Sämtliche Masse in Millimeter, Winkel in Grad.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Stand {
+    None,
+    ClipOnFeet,
+}
+
+impl Stand {
+    pub const ALL: [Stand; 2] = [Stand::None, Stand::ClipOnFeet];
+    pub fn name(self) -> &'static str {
+        match self {
+            Stand::None => "No stand",
+            Stand::ClipOnFeet => "Clip-on feet",
+        }
+    }
+}
+
+/// All dimensions in millimetres, angles in degrees.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Params {
-    // Bild
-    pub bild_breite: f64,
-    pub bild_hoehe: f64,
-    pub bild_dicke: f64,
-    pub glas_dicke: f64,
-    /// Spiel rund um das Bild (pro Seite)
-    pub bild_spiel: f64,
+    // Picture
+    pub picture_width: f64,
+    pub picture_height: f64,
+    pub picture_thickness: f64,
+    pub glass_thickness: f64,
+    /// Clearance around the picture (per side)
+    pub picture_clearance: f64,
 
-    // Rahmen
-    pub form: Rahmenform,
-    pub eckradius: f64,
-    pub profil: Profil,
-    pub profil_groesse: f64,
-    /// Sichtbare Rahmenbreite (Fensterkante bis Aussenkante)
-    pub rahmen_breite: f64,
-    /// Wie weit der Rahmen das Bild vorne überdeckt
-    pub ueberdeckung: f64,
-    pub vorderwand: f64,
-    pub innenfase: f64,
+    // Frame
+    pub shape: FrameShape,
+    pub corner_radius: f64,
+    pub profile: Profile,
+    pub profile_size: f64,
+    /// Visible frame width (window edge to outer edge)
+    pub frame_width: f64,
+    /// How far the frame overlaps the picture at the front
+    pub overlap: f64,
+    pub front_wall: f64,
+    pub inner_chamfer: f64,
 
-    // Rückwand
-    pub rueckwand_dicke: f64,
+    // Back panel
+    pub back_panel_thickness: f64,
 
-    // Aufhängung / Standfuss
-    pub aufhaengung: Aufhaengung,
-    pub standfuss: Standfuss,
-    pub neigung: f64,
+    // Hanging / stand
+    pub hanger: Hanger,
+    pub stand: Stand,
+    pub tilt: f64,
 
-    // Drucker
-    pub druckbett_x: f64,
-    pub druckbett_y: f64,
-    /// Passungsspiel für Steckverbindungen
-    pub toleranz: f64,
+    // Printer
+    pub bed_x: f64,
+    pub bed_y: f64,
+    /// Clearance of the dovetail joints
+    pub tolerance: f64,
 }
 
 impl Default for Params {
     fn default() -> Self {
         Params {
-            bild_breite: 100.0,
-            bild_hoehe: 150.0,
-            bild_dicke: 0.5,
-            glas_dicke: 2.0,
-            bild_spiel: 0.5,
-            form: Rahmenform::Rechteck,
-            eckradius: 8.0,
-            profil: Profil::Fase,
-            profil_groesse: 3.0,
-            rahmen_breite: 25.0,
-            ueberdeckung: 4.0,
-            vorderwand: 3.0,
-            innenfase: 1.0,
-            rueckwand_dicke: 2.4,
-            aufhaengung: Aufhaengung::Schluesselloch,
-            standfuss: Standfuss::Keiner,
-            neigung: 15.0,
-            druckbett_x: 220.0,
-            druckbett_y: 220.0,
-            toleranz: 0.15,
+            picture_width: 100.0,
+            picture_height: 150.0,
+            picture_thickness: 0.5,
+            glass_thickness: 2.0,
+            picture_clearance: 0.5,
+            shape: FrameShape::Rectangle,
+            corner_radius: 8.0,
+            profile: Profile::Chamfer,
+            profile_size: 3.0,
+            frame_width: 25.0,
+            overlap: 4.0,
+            front_wall: 3.0,
+            inner_chamfer: 1.0,
+            back_panel_thickness: 2.4,
+            hanger: Hanger::Keyhole,
+            stand: Stand::None,
+            tilt: 15.0,
+            bed_x: 220.0,
+            bed_y: 220.0,
+            tolerance: 0.15,
         }
     }
 }
 
-/// Gängige Bildformate (Breite x Höhe in mm, Hochformat).
-pub const FORMATE: [(&str, f64, f64); 8] = [
+/// Common picture formats (width x height in mm, portrait).
+pub const FORMATS: [(&str, f64, f64); 8] = [
     ("9 x 13 cm", 90.0, 130.0),
     ("10 x 15 cm", 100.0, 150.0),
     ("13 x 18 cm", 130.0, 180.0),

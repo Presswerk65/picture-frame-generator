@@ -8,100 +8,100 @@ mod params;
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
-/// Bilderrahmen-Generator: erzeugt 3D-druckbare, werkzeuglos steckbare
-/// Bilderrahmen als STL.
+/// Picture frame generator: creates 3D-printable picture frames as STL files
+/// that assemble without tools or glue.
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
     #[command(subcommand)]
-    befehl: Option<Befehl>,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
-enum Befehl {
-    /// Grafische Oberfläche starten (Standard)
+enum Command {
+    /// Start the graphical user interface (default)
     Gui,
-    /// STL-Dateien ohne Oberfläche erzeugen
+    /// Generate STL files without the user interface
     Export {
-        /// Konfiguration als JSON (siehe `standard-konfig`); ohne Angabe Standardwerte
+        /// Configuration as JSON (see `default-config`); defaults if omitted
         #[arg(short, long)]
-        konfig: Option<PathBuf>,
-        /// Zielordner
-        #[arg(short, long, default_value = "bilderrahmen_stl")]
-        ausgabe: PathBuf,
-        /// Bildbreite in mm (überschreibt Konfiguration)
+        config: Option<PathBuf>,
+        /// Output directory
+        #[arg(short, long, default_value = "picture_frame_stl")]
+        output: PathBuf,
+        /// Picture width in mm (overrides the configuration)
         #[arg(long)]
-        breite: Option<f64>,
-        /// Bildhöhe in mm (überschreibt Konfiguration)
+        width: Option<f64>,
+        /// Picture height in mm (overrides the configuration)
         #[arg(long)]
-        hoehe: Option<f64>,
+        height: Option<f64>,
     },
-    /// Standardkonfiguration als JSON ausgeben
-    StandardKonfig,
+    /// Print the default configuration as JSON
+    DefaultConfig,
 }
 
 fn main() {
     let cli = Cli::parse();
-    match cli.befehl.unwrap_or(Befehl::Gui) {
-        Befehl::Gui => {
+    match cli.command.unwrap_or(Command::Gui) {
+        Command::Gui => {
             if let Err(e) = gui::run() {
-                eprintln!("Fehler beim Starten der Oberfläche: {e}");
+                eprintln!("Failed to start the user interface: {e}");
                 std::process::exit(1);
             }
         }
-        Befehl::StandardKonfig => {
+        Command::DefaultConfig => {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&params::Params::default()).unwrap()
             );
         }
-        Befehl::Export {
-            konfig,
-            ausgabe,
-            breite,
-            hoehe,
+        Command::Export {
+            config,
+            output,
+            width,
+            height,
         } => {
-            let mut p = match konfig {
+            let mut p = match config {
                 Some(f) => {
                     let txt = std::fs::read_to_string(&f).unwrap_or_else(|e| {
-                        eprintln!("Kann {} nicht lesen: {e}", f.display());
+                        eprintln!("Cannot read {}: {e}", f.display());
                         std::process::exit(1)
                     });
                     serde_json::from_str(&txt).unwrap_or_else(|e| {
-                        eprintln!("Ungültige Konfiguration: {e}");
+                        eprintln!("Invalid configuration: {e}");
                         std::process::exit(1)
                     })
                 }
                 None => params::Params::default(),
             };
-            if let Some(b) = breite {
-                p.bild_breite = b;
+            if let Some(w) = width {
+                p.picture_width = w;
             }
-            if let Some(h) = hoehe {
-                p.bild_hoehe = h;
+            if let Some(h) = height {
+                p.picture_height = h;
             }
             match design::generate(&p) {
                 Ok(d) => {
-                    for w in &d.warnungen {
-                        eprintln!("Warnung: {w}");
+                    for w in &d.warnings {
+                        eprintln!("Warning: {w}");
                     }
                     for i in &d.info {
                         println!("{i}");
                     }
-                    match export::export(&d, &p, &ausgabe) {
+                    match export::export(&d, &p, &output) {
                         Ok(files) => {
                             for f in files {
-                                println!("geschrieben: {}", f.display());
+                                println!("written: {}", f.display());
                             }
                         }
                         Err(e) => {
-                            eprintln!("Export fehlgeschlagen: {e}");
+                            eprintln!("Export failed: {e}");
                             std::process::exit(1);
                         }
                     }
                 }
                 Err(e) => {
-                    eprintln!("Fehler: {e}");
+                    eprintln!("Error: {e}");
                     std::process::exit(1);
                 }
             }

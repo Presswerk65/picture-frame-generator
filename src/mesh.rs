@@ -1,4 +1,4 @@
-//! Dreiecksnetz, STL-Export und Prüfung auf Wasserdichtheit.
+//! Triangle mesh, STL export and watertightness check.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
@@ -37,7 +37,7 @@ impl Mesh {
         (lo, hi)
     }
 
-    /// Verschiebt das Netz so, dass es mittig auf z=0 liegt.
+    /// Moves the mesh so that it is centred and sits on z = 0.
     pub fn center_on_bed(&mut self) {
         let (lo, hi) = self.bbox();
         let off = [-(lo[0] + hi[0]) / 2.0, -(lo[1] + hi[1]) / 2.0, -lo[2]];
@@ -73,7 +73,7 @@ impl Mesh {
         }
     }
 
-    /// Volumen (positiv bei korrekt nach aussen orientierten Normalen).
+    /// Volume (positive if normals point outwards).
     pub fn volume(&self) -> f64 {
         let mut v = 0.0;
         for t in &self.triangles {
@@ -86,8 +86,8 @@ impl Mesh {
         v / 6.0
     }
 
-    /// Prüft, ob jede Kante genau zweimal (gegenläufig) benutzt wird.
-    /// Gibt die Anzahl fehlerhafter Kanten zurück.
+    /// Checks that every edge is used exactly twice (in opposite directions).
+    /// Returns the number of defective edges.
     pub fn open_edges(&self) -> usize {
         let mut count: HashMap<(u32, u32), i32> = HashMap::new();
         for t in &self.triangles {
@@ -109,7 +109,7 @@ impl Mesh {
 
     pub fn write_stl<W: Write>(&self, name: &str, w: &mut W) -> io::Result<()> {
         let mut header = [0u8; 80];
-        let txt = format!("bilderrahmen-generator: {name}");
+        let txt = format!("picture-frame-generator: {name}");
         let n = txt.len().min(80);
         header[..n].copy_from_slice(&txt.as_bytes()[..n]);
         w.write_all(&header)?;
