@@ -1106,12 +1106,28 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         Hanger::Keyhole => KH_LIP + (KH_HEAD_R - KH_SHANK_R) + KH_POCKET + 1.2,
         Hanger::Sawtooth => ST_LIP + ST_POCKET + 1.2,
     };
+    let hanger_depth = if hanger_depth > 0.0 && p.texture != Texture::None {
+        hanger_depth + p.texture_depth.clamp(0.1, 2.0)
+    } else {
+        hanger_depth
+    };
     if front + rebate_depth < hanger_depth {
         let new = hanger_depth - rebate_depth;
         info.push(tr!(
             l,
             format!("Front wall increased to {new:.1} mm to make room for the hanger."),
             format!("Vorderwand auf {new:.1} mm verstärkt, damit die Aufhängung Platz hat.")
+        ));
+        front = new;
+    }
+    // front texture: pressed in from the front, so features near the front get more material
+    let tex_depth = if p.texture == Texture::None { 0.0 } else { p.texture_depth.clamp(0.1, 2.0) };
+    if tex_depth > 0.0 && front < tex_depth + 1.2 {
+        let new = tex_depth + 1.2;
+        info.push(tr!(
+            l,
+            format!("Front wall increased to {new:.1} mm because of the texture."),
+            format!("Vorderwand wegen der Textur auf {new:.1} mm verstärkt.")
         ));
         front = new;
     }
@@ -1167,9 +1183,10 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     // ---------------- Joints ----------------
     // keep the key behind the front profile (full width there) if the frame is deep enough
     let profile_top = m.profile.last().map_or(0.0, |x| x.0);
-    let mut key_depth = (m.depth - KEY_FRONT_SKIN.max(profile_top)).min(KEY_MAX_DEPTH);
+    let key_skin = KEY_FRONT_SKIN + tex_depth;
+    let mut key_depth = (m.depth - key_skin.max(profile_top)).min(KEY_MAX_DEPTH);
     if key_depth < 3.0 {
-        key_depth = (m.depth - KEY_FRONT_SKIN).min(KEY_MAX_DEPTH);
+        key_depth = (m.depth - key_skin).min(KEY_MAX_DEPTH);
     }
     let key_z = m.depth - key_depth;
     if p.joint == Joint::HiddenKey && key_depth < 2.5 {
@@ -1181,7 +1198,8 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         .into());
     }
     // Dowel holes: teardrop profile (z, half width), printable without supports
-    let dowel_r = ((m.depth - 2.0 * DOWEL_SKIN - DOWEL_CAP) / (0.917 + 2f64.sqrt())).min(DOWEL_MAX_R);
+    let dowel_r =
+        ((m.depth - 2.0 * DOWEL_SKIN - tex_depth - DOWEL_CAP) / (0.917 + 2f64.sqrt())).min(DOWEL_MAX_R);
     if p.joint == Joint::Dowel && dowel_r < DOWEL_MIN_R {
         return Err(tr!(
             l,
@@ -1192,7 +1210,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     }
     let dowel_profile: Vec<(f64, f64)> = {
         let r = dowel_r;
-        let lo = DOWEL_SKIN + 0.917 * r;
+        let lo = DOWEL_SKIN + tex_depth + 0.917 * r;
         let hi = m.depth - DOWEL_SKIN - 2f64.sqrt() * r + DOWEL_CAP;
         let zc = (lo + hi) / 2.0;
         let pb = (-0.917f64).asin();
@@ -1721,6 +1739,24 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     }
     let n_fasteners = anchors.len();
 
+    // ---------------- Front texture ----------------
+    let pattern = if p.texture != Texture::None {
+        match crate::texture::Pattern::new(p) {
+            Ok(pat) => Some(pat),
+            Err(e) => {
+                warnings.push(tr!(
+                    l,
+                    format!("Texture omitted: {e}"),
+                    format!("Textur weggelassen: {e}")
+                ));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let tex_res = p.texture_resolution.clamp(0.15, 2.0);
+
     // ---------------- Frame pieces ----------------
     let mut parts = Vec::new();
     let mut assembly: Vec<(Mesh, [u8; 3])> = Vec::new();
@@ -1795,6 +1831,17 @@ pub fn generate(p: &Params) -> Result<Design, String> {
             layers.extend(peg_layers(*c, button_z));
         }
         let mut mesh = build_mesh(&layers);
+        if let Some(pat) = &pattern {
+            if let Err(e) =
+                crate::texture::apply_front(&mut mesh, pat, tex_depth, p.texture_border.max(0.0), tex_res)
+            {
+                warnings.push(tr!(
+                    l,
+                    format!("Texture could not be applied: {e}"),
+                    format!("Textur konnte nicht aufgebracht werden: {e}")
+                ));
+            }
+        }
         assembly.push((mesh.clone(), if pi % 2 == 0 { WOOD_A } else { WOOD_B }));
         mesh.rotate_z(fit_angle(p, &reference).unwrap_or(0.0));
         mesh.center_on_bed();
@@ -2303,6 +2350,23 @@ fn instructions(
             "  * Drehriegel und Zapfen: mindestens 3 Perimeter, 100 % Infill für die Zapfen.\n"
         ),
     };
+    if p.texture != Texture::None {
+        let (td, z) = (p.texture_depth, p.texture_depth + 0.4);
+        s += &tr!(
+            l,
+            format!(
+                "  * Front texture: it is pressed up to {td:.1} mm into the face that lies on the bed. \
+                 For fine detail print the first {z:.1} mm with 0.1 mm layers (height range modifier \
+                 or variable layer height). A smooth PEI sheet shows the texture best.\n"
+            ),
+            format!(
+                "  * Front-Textur: Sie ist bis {td:.1} mm in die Fläche auf dem Druckbett eingeprägt. \
+                 Für feine Details die ersten {z:.1} mm mit 0.1 mm Schichthöhe drucken \
+                 (Höhenbereich-Modifier oder variable Schichthöhe). Eine glatte PEI-Platte zeigt \
+                 die Textur am besten.\n"
+            )
+        );
+    }
     if frame_pieces > 1 || bp_pieces > 1 {
         let t = p.tolerance;
         s += &tr!(
@@ -2645,6 +2709,57 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn front_textures() {
+        // a small grey scale test image (radial gradient)
+        let img_path = std::env::temp_dir().join(format!("pfg_tex_{}.png", std::process::id()));
+        let img = image::GrayImage::from_fn(32, 24, |x, y| {
+            let d = ((x as f64 - 16.0).hypot(y as f64 - 12.0) * 10.0).min(255.0);
+            image::Luma([d as u8])
+        });
+        img.save(&img_path).unwrap();
+        for texture in Texture::ALL.into_iter().filter(|t| *t != Texture::None) {
+            for (joint, shape) in [
+                (Joint::Dovetail, FrameShape::Rectangle),
+                (Joint::HiddenKey, FrameShape::Oval),
+                (Joint::Dowel, FrameShape::Rounded),
+            ] {
+                let p = Params {
+                    texture,
+                    texture_image: img_path.to_string_lossy().into_owned(),
+                    texture_resolution: 0.8,
+                    joint,
+                    shape,
+                    always_split: true,
+                    ..Params::default()
+                };
+                let d = check(&p);
+                assert!(d.warnings.is_empty(), "{texture:?} {joint:?}: {:?}", d.warnings);
+                for part in d.parts.iter().filter(|x| x.file.starts_with("frame")) {
+                    // re-meshed front: many more points, still lying on the bed,
+                    // pressed in by at most the texture depth
+                    assert!(part.mesh.vertices.len() > 2000, "{texture:?}: front not re-meshed");
+                    let pressed = part
+                        .mesh
+                        .vertices
+                        .iter()
+                        .filter(|v| v[2] > 1e-6 && v[2] < p.texture_depth + 1e-9)
+                        .count();
+                    assert!(pressed > 100, "{texture:?} {joint:?}: texture missing");
+                }
+            }
+        }
+        std::fs::remove_file(&img_path).unwrap();
+        // missing image: texture is omitted with a warning, the frame is still built
+        let d = generate(&Params {
+            texture: Texture::Image,
+            texture_image: "/nonexistent/image.png".into(),
+            ..Params::default()
+        })
+        .unwrap();
+        assert!(!d.warnings.is_empty());
     }
 
     #[test]

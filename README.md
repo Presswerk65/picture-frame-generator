@@ -9,6 +9,11 @@ The frame assembles **without tools and without glue**.
 - **Frame shape**: rectangular, rounded corners, octagonal, oval
 - **Front edge profile**: flat, 45° chamfer or rounded; optional chamfer on the window edge
 - Adjustable **frame width**, picture overlap, front wall, picture and back panel thickness
+- **Front texture** (displacement map, inspired by [BumpMesh](https://bumpmesh.com/)): waves, grooves,
+  knurl, weave, honeycomb, bricks, dimples, hammered, wood grain, stucco or your own grey scale image
+  (dark = deep); adjustable depth, size, rotation, smooth margin, resolution and invert. As the front
+  lies on the print bed, the texture is pressed *into* the surface – no supports, the face stays flat
+  on the bed
 - Optional **glass/acrylic pane** (checkbox, off by default) with adjustable thickness
 - Selectable **back panel fixing**:
   - *Turn buttons (on top)*: snap onto pegs on the back, protrude 4.4 mm

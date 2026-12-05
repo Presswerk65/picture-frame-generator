@@ -167,6 +167,57 @@ impl BackFix {
     }
 }
 
+/// Surface texture pressed into the front of the frame.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Texture {
+    None,
+    Waves,
+    Grooves,
+    Knurl,
+    Weave,
+    Hexagons,
+    Bricks,
+    Dimples,
+    Hammered,
+    WoodGrain,
+    Stucco,
+    /// grey scale image (dark = deep)
+    Image,
+}
+
+impl Texture {
+    pub const ALL: [Texture; 12] = [
+        Texture::None,
+        Texture::Waves,
+        Texture::Grooves,
+        Texture::Knurl,
+        Texture::Weave,
+        Texture::Hexagons,
+        Texture::Bricks,
+        Texture::Dimples,
+        Texture::Hammered,
+        Texture::WoodGrain,
+        Texture::Stucco,
+        Texture::Image,
+    ];
+    pub fn name(self, l: Language) -> &'static str {
+        match self {
+            Texture::None => tr!(l, "None (smooth)", "Keine (glatt)"),
+            Texture::Waves => tr!(l, "Waves", "Wellen"),
+            Texture::Grooves => tr!(l, "Grooves", "Rillen"),
+            Texture::Knurl => tr!(l, "Knurl (diamonds)", "Rändel (Rauten)"),
+            Texture::Weave => tr!(l, "Weave", "Gewebe"),
+            Texture::Hexagons => tr!(l, "Honeycomb", "Waben"),
+            Texture::Bricks => tr!(l, "Bricks", "Mauerwerk"),
+            Texture::Dimples => tr!(l, "Dimples", "Noppen"),
+            Texture::Hammered => tr!(l, "Hammered", "Hammerschlag"),
+            Texture::WoodGrain => tr!(l, "Wood grain", "Holzmaserung"),
+            Texture::Stucco => tr!(l, "Stucco (noise)", "Putz (Rauschen)"),
+            Texture::Image => tr!(l, "Own image…", "Eigenes Bild…"),
+        }
+    }
+}
+
 /// How frame pieces are joined when the frame is split.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Joint {
@@ -228,6 +279,23 @@ pub struct Params {
     /// How the back panel is held
     pub back_fix: BackFix,
 
+    // Front texture
+    pub texture: Texture,
+    /// maximum depth pressed into the front
+    pub texture_depth: f64,
+    /// size of one pattern repeat (image: width of the image)
+    pub texture_scale: f64,
+    /// rotation of the pattern in degrees
+    pub texture_rotation: f64,
+    /// width of the smooth margin along the edges
+    pub texture_border: f64,
+    /// swap deep and flat parts
+    pub texture_invert: bool,
+    /// edge length of the texture mesh
+    pub texture_resolution: f64,
+    /// grey scale image for Texture::Image
+    pub texture_image: String,
+
     // Hanging / stand
     pub hanger: Hanger,
     pub stand: Stand,
@@ -280,6 +348,14 @@ impl Default for Params {
             back_panel_thickness: 2.4,
             hanger: Hanger::Keyhole,
             back_fix: BackFix::SnapTabs,
+            texture: Texture::None,
+            texture_depth: 0.6,
+            texture_scale: 5.0,
+            texture_rotation: 0.0,
+            texture_border: 1.5,
+            texture_invert: false,
+            texture_resolution: 0.4,
+            texture_image: String::new(),
             stand: Stand::None,
             tilt: 15.0,
             bed_x: 220.0,

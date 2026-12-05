@@ -42,6 +42,8 @@ struct App {
     zoom: f32,
     show_assembly: bool,
     preview_tex: Option<egui::TextureHandle>,
+    /// pattern swatch of the front texture (key of the parameters, texture)
+    swatch: Option<(String, Option<egui::TextureHandle>)>,
     output_dir: String,
     status: String,
     /// file of the current configuration (None: not saved yet)
@@ -75,6 +77,7 @@ impl Default for App {
             zoom: 1.0,
             show_assembly: false,
             preview_tex: None,
+            swatch: None,
             output_dir,
             status: String::new(),
         }
@@ -341,6 +344,7 @@ fn mm(ui: &mut egui::Ui, label: &str, v: &mut f64, range: std::ops::RangeInclusi
 impl App {
     fn parameter_ui(&mut self, ui: &mut egui::Ui) {
         let l = self.p.language;
+        let mut swatch = self.swatch.take();
         let p = &mut self.p;
 
         ui.horizontal(|ui| {
@@ -449,6 +453,85 @@ impl App {
         });
 
         ui.add_space(8.0);
+        ui.heading(tr!(l, "Front texture", "Textur (Vorderseite)"));
+        egui::Grid::new("texture").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.label(tr!(l, "Pattern", "Muster"));
+            egui::ComboBox::from_id_salt("texture")
+                .selected_text(p.texture.name(l))
+                .show_ui(ui, |ui| {
+                    for f in Texture::ALL {
+                        ui.selectable_value(&mut p.texture, f, f.name(l));
+                    }
+                })
+                .response
+                .on_hover_text(tr!(
+                    l,
+                    "Pattern pressed into the front (displacement map). The front lies on the \
+                     print bed, so the texture only goes into the surface.",
+                    "Muster, das in die Vorderseite eingeprägt wird (Displacement-Map). Die \
+                     Vorderseite liegt auf dem Druckbett, deshalb geht die Textur nur nach innen."
+                ));
+            ui.end_row();
+            if p.texture != Texture::None {
+                if p.texture == Texture::Image {
+                    ui.label(tr!(l, "Image", "Bild"));
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut p.texture_image).desired_width(170.0))
+                            .on_hover_text(tr!(
+                                l,
+                                "PNG or JPEG, grey scale: dark = deep, white = surface. Tiled.",
+                                "PNG oder JPEG, Graustufen: dunkel = tief, weiss = Oberfläche. Wird gekachelt."
+                            ));
+                        if ui.button("…").clicked() {
+                            if let Some(f) = rfd::FileDialog::new()
+                                .add_filter(tr!(l, "Images", "Bilder"), &["png", "jpg", "jpeg"])
+                                .pick_file()
+                            {
+                                p.texture_image = f.to_string_lossy().into_owned();
+                            }
+                        }
+                    });
+                    ui.end_row();
+                }
+                mm(ui, tr!(l, "Depth", "Tiefe"), &mut p.texture_depth, 0.1..=2.0, tr!(l, "How deep the texture is pressed into the front", "Wie tief die Textur in die Vorderseite eingeprägt wird"));
+                mm(ui, tr!(l, "Size", "Grösse"), &mut p.texture_scale, 0.5..=200.0, tr!(l, "Size of one pattern repeat (image: width of the image)", "Grösse einer Musterwiederholung (Bild: Breite des Bildes)"));
+                ui.label(tr!(l, "Rotation", "Drehung"));
+                ui.add(egui::Slider::new(&mut p.texture_rotation, -180.0..=180.0).suffix("°"));
+                ui.end_row();
+                mm(ui, tr!(l, "Margin", "Rand"), &mut p.texture_border, 0.0..=10.0, tr!(l, "Smooth margin along the edges (texture fades out)", "Glatter Rand entlang der Kanten (Textur läuft aus)"));
+                mm(ui, tr!(l, "Resolution", "Auflösung"), &mut p.texture_resolution, 0.15..=2.0, tr!(l, "Mesh spacing of the texture: smaller = finer, larger files", "Netzabstand der Textur: kleiner = feiner, grössere Dateien"));
+                ui.label("");
+                ui.checkbox(&mut p.texture_invert, tr!(l, "Invert", "Invertieren"))
+                    .on_hover_text(tr!(l, "Swap deep and flat parts", "Tiefe und flache Stellen vertauschen"));
+                ui.end_row();
+
+                // pattern swatch
+                let key = format!(
+                    "{:?}|{}|{}|{}|{}",
+                    p.texture, p.texture_scale, p.texture_rotation, p.texture_invert, p.texture_image
+                );
+                if swatch.as_ref().map(|s| &s.0) != Some(&key) {
+                    let n = 96;
+                    let tex = crate::texture::swatch(p, n).map(|px| {
+                        let img = egui::ColorImage::from_gray([n, n], &px);
+                        ui.ctx().load_texture("swatch", img, egui::TextureOptions::LINEAR)
+                    });
+                    swatch = Some((key, tex));
+                }
+                ui.label(tr!(l, "Preview", "Vorschau"));
+                match swatch.as_ref().and_then(|s| s.1.as_ref()) {
+                    Some(t) => {
+                        ui.add(egui::Image::new(t).fit_to_exact_size(Vec2::splat(96.0)));
+                    }
+                    None => {
+                        ui.label(tr!(l, "(no image)", "(kein Bild)"));
+                    }
+                }
+                ui.end_row();
+            }
+        });
+
+        ui.add_space(8.0);
         ui.heading(tr!(l, "Hanging & stand", "Aufhängung & Standfuss"));
         egui::Grid::new("hang").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             ui.label(tr!(l, "Hanger", "Aufhängung"));
@@ -541,6 +624,7 @@ impl App {
                 ..Params::default()
             };
         }
+        self.swatch = swatch;
     }
 
     fn update_design(&mut self, ctx: &egui::Context) {
