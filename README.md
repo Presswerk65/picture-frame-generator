@@ -12,7 +12,7 @@ The frame assembles **without tools and without glue**.
 - Selectable **back panel fixing**:
   - *Turn buttons (on top)*: snap onto pegs on the back, protrude 4.4 mm
   - *Turn buttons (recessed)*: the buttons sit in pockets, nothing protrudes (frame 4.4 mm deeper)
-  - *Snap tabs*: spring tabs in the back panel click into pockets in the rebate wall –
+  - *Snap tabs* (default): spring tabs in the back panel click into pockets in the rebate wall –
     completely flush, no extra parts, no extra depth
 - **Hanger**: integrated keyhole or integrated sawtooth hanger, recessed into the top rail
 - **Stand**: clip-on feet with adjustable tilt
@@ -23,7 +23,7 @@ The frame assembles **without tools and without glue**.
   - *Separate dowel pins, 45° mitre*: mitred corners joined by printed dowel pins inside the mitre
     faces, completely hidden and also aligning the pieces in depth (2, 4, 6 or 8 pieces)
 - **Automatic splitting**: if the frame is larger than the print bed it is split (long pieces may
-  be placed diagonally on the bed); optionally the frame is always split, e.g. into four mitred bars
+  be placed diagonally on the bed); optionally the frame is always split into (at least) 4 pieces: dovetails at the side centres or four mitred bars
 - **Printer presets** for all Prusa and Bambu Lab printers (bed size can also be entered manually)
 - 3D preview of each part in print orientation, or of the complete assembled frame (checkbox "Complete frame")
 - Exports all STL files plus assembly instructions and the configuration

@@ -263,12 +263,17 @@ impl App {
                 });
             ui.end_row();
             ui.label("");
-            ui.checkbox(&mut p.always_split, tr!(l, "Always split frame", "Rahmen immer teilen"))
-                .on_hover_text(tr!(
-                    l,
-                    "Split the frame even if it would fit on the bed (e.g. mitred bars)",
-                    "Rahmen auch teilen, wenn er aufs Druckbett passen würde (z.B. Gehrungsleisten)"
-                ));
+            ui.checkbox(
+                &mut p.always_split,
+                tr!(l, "Always split frame (4 pieces)", "Rahmen immer teilen (4 Teile)"),
+            )
+            .on_hover_text(tr!(
+                l,
+                "Split the frame into at least 4 pieces even if it would fit on the bed \
+                 (dovetail: one per side centre, mitre joints: 4 bars)",
+                "Rahmen auch dann in mindestens 4 Teile teilen, wenn er aufs Druckbett passen würde \
+                 (Schwalbenschwanz: in den Seitenmitten, Gehrung: 4 Leisten)"
+            ));
             ui.end_row();
             mm(ui, tr!(l, "Joint tolerance", "Passungsspiel"), &mut p.tolerance, 0.0..=1.0, tr!(l, "Clearance of the dovetail joints", "Spiel der Schwalbenschwanz-Steckverbindungen"));
         });

@@ -265,7 +265,7 @@ impl Default for Params {
             inner_chamfer: 1.0,
             back_panel_thickness: 2.4,
             hanger: Hanger::Keyhole,
-            back_fix: BackFix::TurnButtons,
+            back_fix: BackFix::SnapTabs,
             stand: Stand::None,
             tilt: 15.0,
             bed_x: 220.0,

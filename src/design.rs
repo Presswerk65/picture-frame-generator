@@ -904,6 +904,39 @@ fn side_point(m: &Dims, k: usize, s: f64, d: f64) -> (P2, P2) {
     }
 }
 
+/// Points along the rebate edge around an anchor, spanning the arc length
+/// `len` (centred), offset by `d` along the outward normal.
+fn edge_path(m: &Dims, a: &Anchor, len: f64, d: f64, n: usize) -> Vec<P2> {
+    if matches!(m.inner, Outline::Ellipse) {
+        let (ea, eb) = (m.ar, m.br);
+        let th0 = (a.edge[1] / eb).atan2(a.edge[0] / ea);
+        let speed = |th: f64| (ea * ea * th.sin().powi(2) + eb * eb * th.cos().powi(2)).sqrt();
+        // parameter at arc length `l` from the anchor (l may be negative)
+        let theta_at = |l: f64| {
+            let steps = 200;
+            let h = l / steps as f64;
+            let mut th = th0;
+            for _ in 0..steps {
+                th += h / speed(th + h / (2.0 * speed(th)));
+            }
+            th
+        };
+        (0..=n)
+            .map(|i| {
+                let th = theta_at(-len / 2.0 + len * i as f64 / n as f64);
+                let (x, y) = (ea * th.cos(), eb * th.sin());
+                let nrm = [x / (ea * ea), y / (eb * eb)];
+                let ln = nrm[0].hypot(nrm[1]);
+                [x + d * nrm[0] / ln, y + d * nrm[1] / ln]
+            })
+            .collect()
+    } else {
+        (0..=n)
+            .map(|i| side_point(m, a.k, a.s - len / 2.0 + len * i as f64 / n as f64, d).0)
+            .collect()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Main function
 // ---------------------------------------------------------------------------
@@ -1329,7 +1362,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     let outer_q_back = m.outer_q(m.depth);
     let mut split: Option<(Vec<Cut>, Vec<JointGeo>)> = None;
     for cuts in split_candidates(p.joint) {
-        if cuts.is_empty() && p.always_split {
+        if p.always_split && cuts.len() < 4 {
             continue;
         }
         let joints = cuts.iter().map(|&c| joint_geo(c)).collect::<Result<Vec<_>, _>>()?;
@@ -1794,12 +1827,8 @@ pub fn generate(p: &Params) -> Result<Design, String> {
                 .iter()
                 .map(|a| {
                     let (d0, d1) = (-PANEL_GAP - SNAP_BEAM, -PANEL_GAP - SNAP_BEAM - SNAP_SLOT);
-                    let ns = 8;
-                    let ss: Vec<f64> = (0..=ns)
-                        .map(|i| a.s - snap_len / 2.0 + snap_len * i as f64 / ns as f64)
-                        .collect();
-                    let mut r: Vec<P2> = ss.iter().map(|&s| side_point(&m, a.k, s, d0).0).collect();
-                    r.extend(ss.iter().rev().map(|&s| side_point(&m, a.k, s, d1).0));
+                    let mut r = edge_path(&m, a, snap_len, d0, 12);
+                    r.extend(edge_path(&m, a, snap_len, d1, 12).into_iter().rev());
                     if ring_area(&r) < 0.0 {
                         r.reverse();
                     }
@@ -1843,7 +1872,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
 
     // ---------------- Turn buttons ----------------
     let button = turn_button_mesh();
-    if buttons {
+    if buttons && !pegs.is_empty() {
     for q in &pegs {
         // turn the button towards the back panel
         let (dx, dy) = (q[0].abs() - ar, q[1].abs() - br);
@@ -2127,12 +2156,18 @@ fn anchor_positions(
                     samples.iter().all(|q| (q[0] - c[0]).hypot(q[1] - c[1]) > *r)
                 })
                 && res.iter().all(|r| {
-                    if r.k == k {
+                    if r.k == k && !oval {
                         let (rl, rh) = span(r.dir);
                         let (rl, rh) = (rl.min(-panel_reach), rh.max(panel_reach));
                         s1.max(p1) < r.s + rl || s0.min(p0) > r.s + rh
                     } else {
-                        (r.peg[0] - a.peg[0]).hypot(r.peg[1] - a.peg[1]) > 2.0 * BUTTON_R
+                        // on ovals the sides merge: keep the whole fasteners apart
+                        let ext = |x: &Anchor| {
+                            let (l, h) = span(x.dir);
+                            l.abs().max(h).max(panel_reach)
+                        };
+                        let min = if oval { ext(a) + ext(r) + 2.0 } else { 2.0 * BUTTON_R };
+                        (r.peg[0] - a.peg[0]).hypot(r.peg[1] - a.peg[1]) > min
                     }
                 })
                 && ok(a)
@@ -2526,9 +2561,10 @@ mod tests {
                                 ..Params::default()
                             };
                             let d = check(&p);
-                            if !d.warnings.is_empty() {
-                                println!("WARN {shape:?} {profile:?} {hanger:?} {stand:?} {back_fix:?}: {:?}", d.warnings);
-                            }
+                            // only recessed buttons on ovals may run out of space
+                            let tolerated = shape == FrameShape::Oval
+                                && back_fix == BackFix::RecessedButtons;
+                            assert!(tolerated || d.warnings.is_empty(), "{p:?}: {:?}", d.warnings);
                         }
                     }
                 }
@@ -2596,9 +2632,13 @@ mod tests {
                         };
                         let d = check(&p);
                         let buttons = d.parts.iter().any(|x| x.file == "turn_buttons.stl");
-                        assert_eq!(buttons, back_fix != BackFix::SnapTabs);
-                        if !d.warnings.is_empty() {
-                            println!("WARN {w}x{h} {shape:?} {joint:?} {back_fix:?}: {:?}", d.warnings);
+                        assert!(!buttons || back_fix != BackFix::SnapTabs);
+                        if w >= 100.0 && shape != FrameShape::Oval {
+                            assert!(
+                                d.warnings.is_empty(),
+                                "{w}x{h} {shape:?} {joint:?} {back_fix:?}: {:?}",
+                                d.warnings
+                            );
                         }
                     }
                 }
