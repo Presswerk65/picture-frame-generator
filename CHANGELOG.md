@@ -1,0 +1,25 @@
+# Changelog
+
+## [0.1.1] – 2026-12-05
+
+### Added
+- Ready-to-run downloads for **Windows**, **macOS** (Apple silicon and Intel) and **Linux**, built automatically by GitHub Actions for every release.
+- Continuous integration: the test suite runs on Linux, Windows and macOS for every push.
+
+### Changed
+- The default output folder and the file dialogs start in the user's home folder on all systems (previously only where `HOME` is set, i.e. not on Windows).
+- The Linux binary now runs on older distributions as well (built against glibc 2.35).
+
+## [0.1.0] – 2026-12-05
+
+First release.
+
+- Frame shapes: rectangle, rounded corners, octagon, oval – with flat, chamfered or rounded front profile
+- Large frames are split automatically to fit the print bed, joined by dovetails at the side centres, 45° mitres with hidden bow-tie keys, or 45° mitres with dowel pins; optionally always split into 4 pieces
+- Back panel fixing: flush snap tabs (default, no extra parts), turn buttons on top, or recessed turn buttons
+- Integrated keyhole or sawtooth hanger, clip-on stand feet with adjustable tilt
+- Optional glass/acrylic pane
+- Printer presets for all current Prusa and Bambu Lab printers
+- 3D preview of each part or of the complete assembled frame
+- File menu to save and open configurations
+- English and German user interface, instructions and messages

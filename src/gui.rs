@@ -53,9 +53,9 @@ struct App {
 
 impl Default for App {
     fn default() -> Self {
-        let output_dir = std::env::var("HOME")
-            .map(|h| format!("{h}/picture_frame_stl"))
-            .unwrap_or_else(|_| "picture_frame_stl".into());
+        let output_dir = std::env::home_dir()
+            .map(|h| h.join("picture_frame_stl").to_string_lossy().into_owned())
+            .unwrap_or_else(|| "picture_frame_stl".into());
         let p = Params {
             language: Language::from_system(),
             ..Params::default()
@@ -109,7 +109,7 @@ impl App {
         );
         if let Some(dir) = self.config_path.as_ref().and_then(|p| p.parent()) {
             d = d.set_directory(dir);
-        } else if let Ok(h) = std::env::var("HOME") {
+        } else if let Some(h) = std::env::home_dir() {
             d = d.set_directory(h);
         }
         d

@@ -54,6 +54,12 @@ The frame assembles **without tools and without glue**.
 - Chamfer in the turn button bore to compensate for elephant's foot
 - Meshes are watertight and manifold (every edge used exactly twice), which the tests check
 
+## Download
+
+Ready-to-run versions for Windows, macOS and Linux are attached to each
+[release](https://github.com/Presswerk65/picture-frame-generator/releases/latest).
+Unpack and start `picture-frame-generator`. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
 ## Build and run
 
 ```sh
