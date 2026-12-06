@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.4.0] – 2026-12-06
 
 ### Added
 - New stand "Stand legs (hooked in at the back)": two legs hook into slots in the back of the side rails and support the frame at the selected tilt. They lock when pushed down and can be taken off for hanging. The front wall is made thicker if needed so the slots have room; if the stand legs need the space, hangers in the side rails are left out. The clip-on feet on the bottom rail are still available.
