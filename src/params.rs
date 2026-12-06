@@ -132,14 +132,17 @@ impl HangerSides {
 pub enum Stand {
     None,
     ClipOnFeet,
+    /// two legs hooked into slots on the back of the side rails
+    BackLegs,
 }
 
 impl Stand {
-    pub const ALL: [Stand; 2] = [Stand::None, Stand::ClipOnFeet];
+    pub const ALL: [Stand; 3] = [Stand::None, Stand::BackLegs, Stand::ClipOnFeet];
     pub fn name(self, l: Language) -> &'static str {
         match self {
             Stand::None => tr!(l, "No stand", "Kein Standfuss"),
-            Stand::ClipOnFeet => tr!(l, "Clip-on feet", "Steckfüsse (aufsteckbar)"),
+            Stand::ClipOnFeet => tr!(l, "Clip-on feet (bottom)", "Steckfüsse (unten aufgesteckt)"),
+            Stand::BackLegs => tr!(l, "Stand legs (hooked in at the back)", "Stützbeine (hinten eingehängt)"),
         }
     }
 }

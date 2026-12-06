@@ -76,6 +76,17 @@ const SNAP_MIN_PANEL: f64 = 2.0;
 /// Gap between back panel and rebate (per side)
 const PANEL_GAP: f64 = 0.3;
 
+/// Stand legs hooked into slots on the back of the side rails
+const LEG_THICK: f64 = 8.0; // thickness of the leg (= slot width without clearance)
+const LEG_LIP: f64 = 1.6; // lip over the hook
+const LEG_CAV: f64 = 2.4; // height of the cavity under the lip
+const LEG_HOOK: f64 = 5.0; // hook length (travel when locking)
+const LEG_STEM: f64 = 10.0; // part of the tongue that stays in the opening
+const LEG_CLEAR: f64 = 0.2;
+const LEG_SHOULDER: f64 = 4.0; // plate resting on the back of the frame
+const LEG_STRUT: f64 = 9.0; // width of the strut
+const LEG_PAD: f64 = 4.0; // thickness of the foot pad
+
 const WALL: f64 = 1.2;
 const BED_MARGIN: f64 = 4.0;
 
@@ -791,6 +802,61 @@ fn dowel_mesh(profile: &[(f64, f64)], length: f64) -> Mesh {
     build_mesh(&layers)
 }
 
+/// Side profile of a stand leg in frame coordinates (a = y up along the frame,
+/// b = distance behind the back of the frame). `y0` is the lower end of the
+/// slot, `bo` the half outer height of the frame (its bottom edge lies at
+/// y = -bo and rests on the table), `tilt_deg` the backward tilt.
+fn leg_profile(y0: f64, bo: f64, depth: f64, tilt_deg: f64) -> Vec<Vec<P2>> {
+    use geo::{BooleanOps, LineString, MultiPolygon, Polygon};
+    let poly = |pts: Vec<P2>| -> MultiPolygon<f64> {
+        let mut v: Vec<(f64, f64)> = pts.iter().map(|p| (p[0], p[1])).collect();
+        v.push(v[0]);
+        MultiPolygon::new(vec![Polygon::new(LineString::from(v), vec![])])
+    };
+    let rect = |a0: f64, a1: f64, b0: f64, b1: f64| poly(vec![[a0, b0], [a1, b0], [a1, b1], [a0, b1]]);
+    let c = LEG_CLEAR;
+    let len = 2.0 * LEG_HOOK + LEG_STEM + 2.0 * c;
+    let y1 = y0 + len;
+    // tongue in its locked position: hook under the lip, stem in the opening
+    let hook = rect(y0 + c, y0 + c + LEG_HOOK + LEG_STEM, -LEG_LIP - LEG_CAV + c, -LEG_LIP - c);
+    let stem = rect(y0 + LEG_HOOK + c, y0 + LEG_HOOK + c + LEG_STEM, -LEG_LIP - c - 0.5, 0.5);
+    // shoulder resting on the back of the frame
+    let shoulder = rect(y0 - 3.0, y1 + 3.0, 0.0, LEG_SHOULDER);
+    // the table: line through the bottom back edge of the frame, tilted by `tilt`
+    let th = tilt_deg.to_radians();
+    let along = [th.sin(), th.cos()]; // horizontally backwards
+    let up = [th.cos(), -th.sin()]; // vertically up
+    let table = |t: f64, h: f64| -> P2 { [-bo + t * along[0] + h * up[0], t * along[1] + h * up[1]] };
+    // the strut starts at the shoulder and ends at a foot behind the centre of gravity
+    let s_rel = (y0 + y1) / 2.0 + bo;
+    let (h_s, w_s) = (s_rel * th.cos(), s_rel * th.sin() + LEG_SHOULDER * th.cos());
+    let t_foot = (w_s + 0.55 * h_s).max(bo * th.sin() + depth + 20.0);
+    let top = [(y0 + y1) / 2.0, LEG_SHOULDER / 2.0];
+    let foot = table(t_foot, LEG_PAD / 2.0);
+    let d = [foot[0] - top[0], foot[1] - top[1]];
+    let l = d[0].hypot(d[1]);
+    let n = [-d[1] / l * LEG_STRUT / 2.0, d[0] / l * LEG_STRUT / 2.0];
+    let strut = poly(vec![
+        [top[0] + n[0], top[1] + n[1]],
+        [top[0] - n[0], top[1] - n[1]],
+        [foot[0] - n[0], foot[1] - n[1]],
+        [foot[0] + n[0], foot[1] + n[1]],
+    ]);
+    let pad = poly(vec![
+        table(t_foot - 14.0, 0.0),
+        table(t_foot + 8.0, 0.0),
+        table(t_foot + 8.0, LEG_PAD),
+        table(t_foot - 14.0, LEG_PAD),
+    ]);
+    // gusset between the lower end of the shoulder and the strut
+    let along_strut = |t: f64| [top[0] + d[0] / l * t, top[1] + d[1] / l * t];
+    let gusset = poly(vec![[y0 - 3.0, 0.0], along_strut(0.0), along_strut(18.0f64.min(l * 0.4))]);
+    // everything except the tongue stays behind the frame
+    let behind = rect(-10_000.0, 10_000.0, 0.0, 10_000.0);
+    let body = shoulder.union(&strut).union(&gusset).union(&pad).intersection(&behind);
+    mp_to_rings(&body.union(&stem).union(&hook))
+}
+
 /// Height of the bottom of the frame slot above the table (side profile of a foot).
 fn foot_slot_height(frame_depth: f64, tilt_deg: f64) -> f64 {
     let hw = frame_depth / 2.0 + 0.2;
@@ -1194,6 +1260,21 @@ pub fn generate(p: &Params) -> Result<Design, String> {
             format!("Vorderwand auf {new:.1} mm verstärkt, damit die Aufhängung Platz hat.")
         ));
         front = new;
+    }
+    if p.stand == Stand::BackLegs {
+        // the slot must also stay clear of the front profile (sloped layers)
+        let profile = if p.profile == Profile::Flat { 0.0 } else { p.profile_size.max(0.0) };
+        let tex = if p.texture == Texture::None { 0.0 } else { p.texture_depth.clamp(0.1, 2.0) };
+        let need = LEG_LIP + LEG_CAV + (1.2 + tex).max(profile + 0.5);
+        if front + rebate_depth < need {
+            let new = need - rebate_depth;
+            info.push(tr!(
+                l,
+                format!("Front wall increased to {new:.1} mm to make room for the stand slots."),
+                format!("Vorderwand auf {new:.1} mm verstärkt, damit die Schlitze der Stützbeine Platz haben.")
+            ));
+            front = new;
+        }
     }
     // front texture: pressed in from the front, so features near the front get more material
     let tex_depth = if p.texture == Texture::None { 0.0 } else { p.texture_depth.clamp(0.1, 2.0) };
@@ -1749,6 +1830,104 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     ))?;
     let bp_pieces = bp_cuts.len().max(1);
 
+    // ---------------- Stand legs (slots in the side rails) ----------------
+    // y range of the slot (cavity) and x centres of the two slots
+    let leg_len = 2.0 * LEG_HOOK + LEG_STEM + 2.0 * LEG_CLEAR;
+    let mut leg_slot: Option<(f64, Vec<f64>)> = None; // (y0, x centres)
+    if p.stand == Stand::BackLegs {
+        let oq_back = quarter(outer, ao, bo, 0.0);
+        // keep-out circles of the corner joints
+        let joint_circles: Vec<(P2, f64)> = cuts
+            .iter()
+            .zip(&joints)
+            .filter(|(c, _)| matches!(c, Cut::Mitre(_)))
+            .map(|(_, j)| (j.center(), (j.head / 2.0).hypot(j.length) + j.clearance + 3.0))
+            .collect();
+        let side_cut = |y0: f64, y1: f64| {
+            cuts.iter().zip(&joints).any(|(c, j)| {
+                matches!(c, Cut::Axis(0) | Cut::Axis(2)) && {
+                    let w = j.length + j.clearance + 4.0;
+                    y1 > -w && y0 < w
+                }
+            })
+        };
+        let place = |y0: f64, hs: &[HangerFeature]| -> Option<Vec<f64>> {
+            let y1 = y0 + leg_len;
+            let (ya, yb) = (y0 - 3.0, y1 + 3.0); // incl. the shoulder of the leg
+            if yb > bo - 10.0 || ya < -bo + 8.0 || side_cut(ya, yb) {
+                return None;
+            }
+            let mut xs = Vec::new();
+            for sign in [1.0, -1.0] {
+                let ys: Vec<f64> = (0..=6).map(|i| y0 + (y1 - y0) * i as f64 / 6.0).collect();
+                let x_in = ys.iter().map(|&y| rail_extent(&rebate_q.pts, 0, y)).fold(0.0, f64::max);
+                let x_out = ys.iter().map(|&y| rail_extent(&oq_back.pts, 0, y)).fold(f64::INFINITY, f64::min);
+                let hw = LEG_THICK / 2.0 + LEG_CLEAR;
+                if x_out - x_in < 2.0 * (hw + WALL) {
+                    return None;
+                }
+                let xc = sign * (x_in + x_out) / 2.0;
+                let rect = [xc - hw - 2.0, y0 - 2.0, xc + hw + 2.0, y1 + 2.0];
+                let dist_rect = |c: P2| {
+                    let dx = (rect[0] - c[0]).max(c[0] - rect[2]).max(0.0);
+                    let dy = (rect[1] - c[1]).max(c[1] - rect[3]).max(0.0);
+                    dx.hypot(dy)
+                };
+                if joint_circles.iter().any(|(c, r)| dist_rect(*c) < *r) {
+                    return None;
+                }
+                for h in hs {
+                    let c = h.center();
+                    let r = h.half_width().max(KH_TRAVEL / 2.0 + KH_HEAD_R) + 2.0;
+                    if dist_rect(c) < r {
+                        return None;
+                    }
+                }
+                xs.push(xc);
+            }
+            Some(xs)
+        };
+        // at about 40 % of the frame height, searching up and down from there
+        let target = -0.2 * bo - leg_len / 2.0;
+        let search = |hs: &[HangerFeature]| {
+            (0..200).find_map(|step| {
+                let y0 = target + (step / 2) as f64 * if step % 2 == 0 { 1.0 } else { -1.0 };
+                place(y0, hs).map(|xs| (y0, xs))
+            })
+        };
+        leg_slot = search(&hangers);
+        // the stand has priority over hangers in the side rails
+        if leg_slot.is_none() && hangers.iter().any(|h| h.k % 2 == 0) {
+            let top: Vec<HangerFeature> = hangers.iter().filter(|h| h.k % 2 == 1).cloned().collect();
+            leg_slot = search(&top);
+            if leg_slot.is_some() {
+                hangers = top;
+                info.push(tr!(
+                    l,
+                    "The hangers in the side rails were omitted to make room for the stand legs.",
+                    "Die Aufhängungen in den Seitenleisten wurden zugunsten der Stützbeine weggelassen."
+                )
+                .into());
+            }
+        }
+        if leg_slot.is_none() {
+            warnings.push(
+                tr!(
+                    l,
+                    "The side rails are too narrow (or occupied) for the stand legs – \
+                     choose a wider frame. The stand was omitted.",
+                    "Die Seitenleisten sind zu schmal (oder belegt) für die Stützbeine – \
+                     bitte Rahmen breiter wählen. Der Standfuss wurde weggelassen."
+                )
+                .into(),
+            );
+        }
+    }
+    let side_blocks: Vec<(f64, f64)> = leg_slot
+        .iter()
+        .map(|(y0, _)| (y0 - 3.0, y0 + leg_len + 3.0))
+        .collect();
+
     // ---------------- Back panel fasteners ----------------
     let mut blocked_axis = [None; 4];
     let mut blocked_circles: Vec<(P2, f64)> = Vec::new();
@@ -1836,6 +2015,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         &near_hangers,
         &foot_x,
         foot_width,
+        &side_blocks,
         reach,
         short,
         &dirs,
@@ -1889,6 +2069,17 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         }
     }
     let n_fasteners = anchors.len();
+    // slots for the stand legs: opening under the lip, cavity below it for the hook
+    if let Some((y0, xs)) = &leg_slot {
+        let (y0, y1) = (*y0, *y0 + leg_len);
+        let hw = LEG_THICK / 2.0 + LEG_CLEAR;
+        for &xc in xs {
+            let r = |ya: f64, yb: f64| vec![vec![[xc - hw, ya], [xc + hw, ya], [xc + hw, yb], [xc - hw, yb]]];
+            let inside = [xc, (y0 + y1) / 2.0];
+            pockets.push((m.depth - LEG_LIP, m.depth, r(y0 + LEG_HOOK, y1), inside));
+            pockets.push((m.depth - LEG_LIP - LEG_CAV, m.depth - LEG_LIP, r(y0, y1), inside));
+        }
+    }
 
     // ---------------- Front texture ----------------
     let pattern = if p.texture != Texture::None {
@@ -2184,6 +2375,67 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         });
     }
 
+    // ---------------- Stand legs ----------------
+    let mut n_legs = 0;
+    if let Some((y0, xs)) = &leg_slot {
+        let tilt = p.tilt.clamp(5.0, 35.0);
+        let rings = leg_profile(*y0, m.bo, m.depth, tilt);
+        let leg = build_mesh(&[Layer::prism(0.0, LEG_THICK, rings.clone())]);
+        // assembly: (a, b, w) -> (x, y, z)
+        for &xc in xs {
+            let mut f = leg.clone();
+            for v in &mut f.vertices {
+                *v = [xc + v[2] - LEG_THICK / 2.0, v[0], m.depth + v[1]];
+            }
+            assembly.push((f, HARDWARE));
+        }
+        n_legs = xs.len();
+        // print plate: both legs lying flat next to each other
+        let angle = fit_angle(p, &rings).unwrap_or(0.0);
+        let mut one = leg.clone();
+        one.rotate_z(angle);
+        let (lo, hi) = one.bbox();
+        let mut plate = Mesh::default();
+        let gap = 4.0;
+        let side_by_side = 2.0 * (hi[1] - lo[1]) + gap <= p.bed_y - 2.0 * BED_MARGIN;
+        for i in 0..n_legs {
+            let off = if side_by_side {
+                [0.0, i as f64 * (hi[1] - lo[1] + gap), 0.0]
+            } else {
+                [i as f64 * (hi[0] - lo[0] + gap), 0.0, 0.0]
+            };
+            plate.append(&one, off);
+        }
+        plate.center_on_bed();
+        let (plo, phi) = plate.bbox();
+        if fit_angle(p, &rings).is_none() {
+            warnings.push(tr!(
+                l,
+                "The stand legs are too long for the print bed – reduce the tilt or the frame size.",
+                "Die Stützbeine sind zu lang für das Druckbett – Neigung oder Rahmengrösse verkleinern."
+            ).into());
+        }
+        let plate_fits = phi[0] - plo[0] <= p.bed_x && phi[1] - plo[1] <= p.bed_y;
+        if plate_fits {
+            parts.push(Part {
+                name: tr!(l, format!("Stand legs ({n_legs} pcs)"), format!("Stützbeine ({n_legs} Stück)")),
+                file: "stand_legs.stl".into(),
+                mesh: plate,
+            });
+        } else {
+            one.center_on_bed();
+            parts.push(Part {
+                name: tr!(
+                    l,
+                    format!("Stand leg (print {n_legs} x)"),
+                    format!("Stützbein ({n_legs} x drucken)")
+                ),
+                file: "stand_leg.stl".into(),
+                mesh: one,
+            });
+        }
+    }
+
     // ---------------- Feet ----------------
     if !foot_x.is_empty() {
         let rings = foot_profile(m.depth, p.tilt.clamp(0.0, 35.0), 2.0 * m.bo);
@@ -2277,6 +2529,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         n_dowels,
         &hangers,
         foot_x.len(),
+        n_legs,
     );
 
     // picture (with glass) in the rebate
@@ -2313,6 +2566,7 @@ fn anchor_positions(
     hangers: &[HangerFeature],
     foot_x: &[f64],
     foot_width: f64,
+    side_blocks: &[(f64, f64)],
     reach: f64,
     short: f64,
     dirs: &[f64],
@@ -2356,6 +2610,14 @@ fn anchor_positions(
             for &fx in foot_x {
                 let w = foot_width / 2.0 + 4.0;
                 blocked.push((fx - w, fx + w));
+            }
+        }
+        // slots of the stand legs in the side rails (s = y on side 0, -y on side 2)
+        for &(y0, y1) in side_blocks {
+            match k {
+                0 => blocked.push((y0, y1)),
+                2 => blocked.push((-y1, -y0)),
+                _ => {}
             }
         }
         let anchor = |s: f64, dir: f64| -> Anchor {
@@ -2446,6 +2708,7 @@ fn instructions(
     n_dowels: usize,
     hangers: &[HangerFeature],
     feet: usize,
+    legs: usize,
 ) -> String {
     let l = p.language;
     let mut s = String::new();
@@ -2795,6 +3058,30 @@ fn instructions(
             )
         );
     }
+    if legs > 0 {
+        let tilt = p.tilt.clamp(5.0, 35.0);
+        s += &tr!(
+            l,
+            format!(
+                "  {n}. Standing: insert the hook of each of the {legs} stand legs into the slot on \
+                 the back of the left and right rail\n\
+                 \x20    (foot pointing down) and push the leg towards the bottom of the frame until \
+                 it locks. The frame then\n\
+                 \x20    stands tilted back by {tilt:.0}°. To remove: push the leg up and pull it out. \
+                 For hanging on the wall,\n\
+                 \x20    simply take the legs off – the back stays flat.\n"
+            ),
+            format!(
+                "  {n}. Aufstellen: Den Haken der {legs} Stützbeine in die Schlitze auf der Rückseite \
+                 der linken und rechten\n\
+                 \x20    Leiste stecken (Fuss zeigt nach unten) und das Bein Richtung Rahmenunterkante \
+                 schieben, bis es einrastet.\n\
+                 \x20    Der Rahmen steht dann um {tilt:.0}° nach hinten geneigt. Abnehmen: Bein nach oben \
+                 schieben und herausziehen.\n\
+                 \x20    Zum Aufhängen die Beine einfach abnehmen – die Rückseite bleibt flach.\n"
+            )
+        );
+    }
     s
 }
 
@@ -3030,6 +3317,40 @@ mod tests {
     }
 
     #[test]
+    fn stand_legs() {
+        for (w, h) in [(100.0, 150.0), (150.0, 100.0), (210.0, 297.0), (60.0, 80.0)] {
+            for joint in Joint::ALL {
+                for shape in FrameShape::ALL {
+                    for always_split in [false, true] {
+                        let p = Params {
+                            picture_width: w,
+                            picture_height: h,
+                            stand: Stand::BackLegs,
+                            joint,
+                            shape,
+                            always_split,
+                            ..Params::default()
+                        };
+                        let d = check(&p);
+                        let legs = d.parts.iter().any(|x| x.file.starts_with("stand_leg"));
+                        // a short, curved and split side rail may have no room left: then
+                        // the stand is omitted with a warning
+                        if !legs && shape == FrameShape::Oval && always_split {
+                            assert!(d.warnings.iter().any(|w| w.contains("stand legs")));
+                            continue;
+                        }
+                        assert!(legs, "{w}x{h} {joint:?} {shape:?} split={always_split}: {:?}", d.warnings);
+                        assert!(d.instructions.contains("stand legs"));
+                        // two legs in the assembly view (plus no other hardware with snap tabs)
+                        let n = d.assembly.iter().filter(|(_, c)| *c == HARDWARE).count();
+                        assert_eq!(n, 2);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn glass_option() {
         let without = check(&Params::default());
         assert!(!without.instructions.contains("glass/acrylic ("));
@@ -3097,4 +3418,3 @@ mod tests {
         }
     }
 }
-
