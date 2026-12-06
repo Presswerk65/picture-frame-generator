@@ -3,6 +3,8 @@
 A Rust application that generates parametric picture frames as **STL files optimized for 3D printing**.
 The frame assembles **without tools and without glue**.
 
+![Picture Frame Generator: settings on the left, 3D preview of the frame in print orientation on the right](docs/screenshot.png)
+
 ## Features
 
 - **Picture size**: any size in mm or a preset format (9×13 cm up to A4), portrait or landscape
