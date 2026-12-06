@@ -4,6 +4,11 @@
 
 ### Added
 - New stand "Stand legs (hooked in at the back)": two legs hook into slots in the back of the side rails and support the frame at the selected tilt. They lock when pushed down and can be taken off for hanging. The front wall is made thicker if needed so the slots have room; if the stand legs need the space, hangers in the side rails are left out. The clip-on feet on the bottom rail are still available.
+- "Open in slicer" button (and File menu entry, Ctrl+Shift+E): exports the files and opens the STL files directly in the slicer. PrusaSlicer, OrcaSlicer, Bambu Studio, UltiMaker Cura and SuperSlicer are found automatically (Linux also as Flatpak); any other program can be chosen.
+- A reset button (⟲) next to each settings section restores the defaults of that section.
+
+### Removed
+- Turn buttons (on top and recessed) as back panel fixing: the back panel is always held by the flush snap tabs. Configuration files that still contain the old setting can be opened.
 
 ## [0.3.0] – 2026-12-06
 

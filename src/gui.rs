@@ -4,6 +4,7 @@ use crate::design::{self, Design};
 use crate::export;
 use crate::mesh::Mesh;
 use crate::params::*;
+use crate::slicer::{self, Slicer};
 use crate::tr;
 use eframe::egui::{self, Color32, Pos2, Sense, Stroke, Vec2};
 use std::path::{Path, PathBuf};
@@ -45,6 +46,9 @@ struct App {
     /// pattern swatch of the front texture (key of the parameters, texture)
     swatch: Option<(String, Option<egui::TextureHandle>)>,
     output_dir: String,
+    /// slicers found on this computer and the one the files are opened in
+    slicers: Vec<Slicer>,
+    slicer: Option<Slicer>,
     status: String,
     /// file of the current configuration (None: not saved yet)
     config_path: Option<PathBuf>,
@@ -62,6 +66,7 @@ impl Default for App {
             language: Language::from_system(),
             ..Params::default()
         };
+        let slicers = slicer::detect();
         App {
             saved: p.clone(),
             p,
@@ -79,6 +84,8 @@ impl Default for App {
             preview_tex: None,
             swatch: None,
             output_dir,
+            slicer: slicers.first().cloned(),
+            slicers,
             status: String::new(),
         }
     }
@@ -93,6 +100,8 @@ enum Cmd {
     SaveAs,
     ChooseFolder,
     Export,
+    OpenInSlicer,
+    ChooseSlicer,
     Quit,
 }
 
@@ -169,7 +178,22 @@ impl App {
                     self.output_dir = dir.to_string_lossy().into_owned();
                 }
             }
-            Cmd::Export => self.export(),
+            Cmd::Export => {
+                self.export();
+            }
+            Cmd::OpenInSlicer => self.open_in_slicer(),
+            Cmd::ChooseSlicer => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title(tr!(l, "Choose slicer program", "Slicer-Programm wählen"))
+                    .pick_file()
+                {
+                    let s = Slicer::custom(&path);
+                    if !self.slicers.contains(&s) {
+                        self.slicers.push(s.clone());
+                    }
+                    self.slicer = Some(s);
+                }
+            }
             Cmd::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
@@ -225,24 +249,60 @@ impl App {
         matches!(self.result, Some(Ok(_))) && self.result_params.as_ref() == Some(&self.p)
     }
 
-    fn export(&mut self) {
+    /// Write all files to the output folder; returns the files written.
+    fn export(&mut self) -> Option<Vec<PathBuf>> {
         let l = self.p.language;
         if !self.export_ready() {
+            return None;
+        }
+        let Some(Ok(d)) = &self.result else { return None };
+        match export::export(d, &self.p, Path::new(&self.output_dir)) {
+            Ok(f) => {
+                let (n, dir) = (f.len(), &self.output_dir);
+                self.status = tr!(
+                    l,
+                    format!("{n} files written to {dir}."),
+                    format!("{n} Dateien nach {dir} geschrieben.")
+                );
+                Some(f)
+            }
+            Err(e) => {
+                self.status = tr!(l, format!("Export failed: {e}"), format!("Export fehlgeschlagen: {e}"));
+                None
+            }
+        }
+    }
+
+    /// Export, then open the STL files in the selected slicer.
+    fn open_in_slicer(&mut self) {
+        let l = self.p.language;
+        let Some(s) = self.slicer.clone() else {
+            self.status = tr!(
+                l,
+                "No slicer found – choose the slicer program first.",
+                "Kein Slicer gefunden – bitte zuerst das Slicer-Programm wählen."
+            )
+            .into();
             return;
-        }
-        if let Some(Ok(d)) = &self.result {
-            self.status = match export::export(d, &self.p, Path::new(&self.output_dir)) {
-                Ok(f) => {
-                    let (n, dir) = (f.len(), &self.output_dir);
-                    tr!(
-                        l,
-                        format!("{n} files written to {dir}."),
-                        format!("{n} Dateien nach {dir} geschrieben.")
-                    )
-                }
-                Err(e) => tr!(l, format!("Export failed: {e}"), format!("Export fehlgeschlagen: {e}")),
-            };
-        }
+        };
+        let Some(files) = self.export() else { return };
+        let stls: Vec<PathBuf> = files
+            .into_iter()
+            .filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("stl")))
+            .collect();
+        let (n, name) = (stls.len(), &s.name);
+        self.status = match s.open(&stls) {
+            Ok(()) => tr!(
+                l,
+                format!("{n} STL files exported and opened in {name}."),
+                format!("{n} STL-Dateien exportiert und in {name} geöffnet.")
+            ),
+            Err(e) => tr!(
+                l,
+                format!("Files exported, but {name} could not be started: {e}"),
+                format!("Dateien exportiert, aber {name} konnte nicht gestartet werden: {e}")
+            ),
+        };
     }
 
     fn menu_bar(&mut self, ctx: &egui::Context) {
@@ -254,12 +314,14 @@ impl App {
         let sc_save_as = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
         let sc_export = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
         let sc_quit = KeyboardShortcut::new(Modifiers::COMMAND, Key::Q);
+        let sc_slicer = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::E);
 
         // keyboard shortcuts (the more specific one first)
         let mut cmd = ctx.input_mut(|i| {
             [
                 (sc_save_as, Cmd::SaveAs),
                 (sc_save, Cmd::Save),
+                (sc_slicer, Cmd::OpenInSlicer),
                 (sc_new, Cmd::New),
                 (sc_open, Cmd::Open),
                 (sc_export, Cmd::Export),
@@ -289,6 +351,10 @@ impl App {
                         picked = Some(Cmd::ChooseFolder);
                     }
                     picked = picked.or(item(ui, tr!(l, "Export STL files", "STL-Dateien exportieren"), &sc_export, Cmd::Export, ready));
+                    picked = picked.or(item(ui, tr!(l, "Open in slicer", "Im Slicer öffnen"), &sc_slicer, Cmd::OpenInSlicer, ready));
+                    if ui.button(tr!(l, "Choose slicer program…", "Slicer-Programm wählen…")).clicked() {
+                        picked = Some(Cmd::ChooseSlicer);
+                    }
                     ui.separator();
                     picked = picked.or(item(ui, tr!(l, "Quit", "Beenden"), &sc_quit, Cmd::Quit, true));
                     if picked.is_some() {
@@ -328,6 +394,28 @@ fn printer_label(name: &'static str, l: Language) -> &'static str {
     }
 }
 
+/// Heading of a settings section with a button that resets the section to the defaults.
+fn section_heading(ui: &mut egui::Ui, p: &mut Params, section: Section, title: &str, l: Language) {
+    ui.horizontal(|ui| {
+        ui.heading(title);
+        let differs = {
+            let mut d = p.clone();
+            d.reset_section(section);
+            d != *p
+        };
+        let button = ui
+            .add_enabled(differs, egui::Button::new("⟲").small())
+            .on_hover_text(tr!(
+                l,
+                "Reset the settings of this section to the defaults",
+                "Einstellungen dieses Bereichs auf die Standardwerte zurücksetzen"
+            ));
+        if button.clicked() {
+            p.reset_section(section);
+        }
+    });
+}
+
 fn mm(ui: &mut egui::Ui, label: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, tip: &str) {
     ui.label(label).on_hover_text(tip);
     ui.add(
@@ -355,7 +443,7 @@ impl App {
         });
         ui.separator();
 
-        ui.heading(tr!(l, "Picture", "Bild"));
+        section_heading(ui, p, Section::Picture, tr!(l, "Picture", "Bild"), l);
         egui::Grid::new("picture").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             ui.label(tr!(l, "Format", "Format"));
             egui::ComboBox::from_id_salt("format")
@@ -407,7 +495,7 @@ impl App {
         });
 
         ui.add_space(8.0);
-        ui.heading(tr!(l, "Frame", "Rahmen"));
+        section_heading(ui, p, Section::Frame, tr!(l, "Frame", "Rahmen"), l);
         egui::Grid::new("frame").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             ui.label(tr!(l, "Shape", "Form"));
             egui::ComboBox::from_id_salt("shape")
@@ -438,22 +526,10 @@ impl App {
             mm(ui, tr!(l, "Front wall", "Vorderwand"), &mut p.front_wall, 1.2..=10.0, tr!(l, "Material thickness in front of the glass/picture", "Materialstärke vor dem Glas/Bild"));
             mm(ui, tr!(l, "Inner chamfer", "Innenfase"), &mut p.inner_chamfer, 0.0..=5.0, tr!(l, "45° chamfer on the window edge, 0 = none", "45°-Fase an der Fensterkante, 0 = keine"));
             mm(ui, tr!(l, "Back panel", "Rückwand"), &mut p.back_panel_thickness, 1.2..=6.0, tr!(l, "Thickness of the printed back panel", "Dicke der gedruckten Rückwand"));
-            ui.label(tr!(l, "Back panel fixing", "Rückwandbefestigung"));
-            egui::ComboBox::from_id_salt("back_fix")
-                .selected_text(p.back_fix.name(l))
-                .show_ui(ui, |ui| {
-                    for f in BackFix::ALL {
-                        ui.selectable_value(&mut p.back_fix, f, f.name(l))
-                            .on_hover_text(f.hint(l));
-                    }
-                })
-                .response
-                .on_hover_text(p.back_fix.hint(l));
-            ui.end_row();
         });
 
         ui.add_space(8.0);
-        ui.heading(tr!(l, "Front texture", "Textur (Vorderseite)"));
+        section_heading(ui, p, Section::Texture, tr!(l, "Front texture", "Textur (Vorderseite)"), l);
         egui::Grid::new("texture").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             ui.label(tr!(l, "Pattern", "Muster"));
             egui::ComboBox::from_id_salt("texture")
@@ -532,7 +608,7 @@ impl App {
         });
 
         ui.add_space(8.0);
-        ui.heading(tr!(l, "Hanging & stand", "Aufhängung & Standfuss"));
+        section_heading(ui, p, Section::Hanging, tr!(l, "Hanging & stand", "Aufhängung & Standfuss"), l);
         egui::Grid::new("hang").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             ui.label(tr!(l, "Hanger", "Aufhängung"));
             egui::ComboBox::from_id_salt("hanger")
@@ -594,7 +670,7 @@ impl App {
         });
 
         ui.add_space(8.0);
-        ui.heading(tr!(l, "3D printer", "3D-Drucker"));
+        section_heading(ui, p, Section::Printer, tr!(l, "3D printer", "3D-Drucker"), l);
         egui::Grid::new("printer").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
             ui.label(tr!(l, "Printer", "Drucker"));
             egui::ComboBox::from_id_salt("printer")
@@ -905,7 +981,7 @@ impl eframe::App for App {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label(tr!(l, "Output folder:", "Zielordner:"));
-                ui.add(egui::TextEdit::singleline(&mut self.output_dir).desired_width(420.0));
+                ui.add(egui::TextEdit::singleline(&mut self.output_dir).desired_width(280.0));
                 if ui.button("…").on_hover_text(tr!(l, "Choose output folder…", "Zielordner wählen…")).clicked() {
                     self.run(Cmd::ChooseFolder, ui.ctx());
                 }
@@ -915,6 +991,36 @@ impl eframe::App for App {
                     .clicked()
                 {
                     self.export();
+                }
+                ui.separator();
+                let none = tr!(l, "(no slicer found)", "(kein Slicer gefunden)");
+                let mut choose = false;
+                egui::ComboBox::from_id_salt("slicer")
+                    .selected_text(self.slicer.as_ref().map(|s| s.name.as_str()).unwrap_or(none))
+                    .show_ui(ui, |ui| {
+                        for s in &self.slicers {
+                            ui.selectable_value(&mut self.slicer, Some(s.clone()), &s.name);
+                        }
+                        if ui.selectable_label(false, tr!(l, "Other program…", "Anderes Programm…")).clicked() {
+                            choose = true;
+                        }
+                    })
+                    .response
+                    .on_hover_text(tr!(l, "Slicer the files are opened in", "Slicer, in dem die Dateien geöffnet werden"));
+                if choose {
+                    self.run(Cmd::ChooseSlicer, ui.ctx());
+                }
+                let can = ready && self.slicer.is_some();
+                if ui
+                    .add_enabled(can, egui::Button::new(tr!(l, "▶  Open in slicer", "▶  Im Slicer öffnen")))
+                    .on_hover_text(tr!(
+                        l,
+                        "Export the files and open the STL files directly in the slicer",
+                        "Dateien exportieren und die STL-Dateien direkt im Slicer öffnen"
+                    ))
+                    .clicked()
+                {
+                    self.open_in_slicer();
                 }
             });
             if !self.status.is_empty() {
@@ -998,7 +1104,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("pfg_test_{}.json", std::process::id()));
         let mut app = App::default();
         app.p.picture_width = 123.0;
-        app.p.back_fix = BackFix::RecessedButtons;
+        app.p.stand = Stand::BackLegs;
         app.p.with_glass = true;
         assert!(app.dirty());
         app.save(&path);
@@ -1009,7 +1115,7 @@ mod tests {
         other.p.language = Language::German;
         other.open(&path);
         assert_eq!(other.p.picture_width, 123.0);
-        assert_eq!(other.p.back_fix, BackFix::RecessedButtons);
+        assert_eq!(other.p.stand, Stand::BackLegs);
         assert!(other.p.with_glass);
         // the user interface language is kept
         assert_eq!(other.p.language, Language::German);

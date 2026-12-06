@@ -17,11 +17,8 @@ The frame assembles **without tools and without glue**.
   lies on the print bed, the texture is pressed *into* the surface – no supports, the face stays flat
   on the bed
 - Optional **glass/acrylic pane** (checkbox, off by default) with adjustable thickness
-- Selectable **back panel fixing**:
-  - *Turn buttons (on top)*: snap onto pegs on the back, protrude 4.4 mm
-  - *Turn buttons (recessed)*: the buttons sit in pockets, nothing protrudes (frame 4.4 mm deeper)
-  - *Snap tabs* (default): spring tabs in the back panel click into pockets in the rebate wall –
-    completely flush, no extra parts, no extra depth
+- **Back panel fixing** with snap tabs: spring tabs in the back panel click into pockets in the
+  rebate wall – completely flush, no extra parts, no extra depth
 - **Hanger**: integrated keyhole or integrated sawtooth hanger, recessed into the rail on the
   short side (hangs portrait), the long side (hangs landscape) or both at the same time (default:
   the frame can be hung portrait or landscape);
@@ -38,7 +35,9 @@ The frame assembles **without tools and without glue**.
 - **Printer presets** for all Prusa and Bambu Lab printers (bed size can also be entered manually)
 - 3D preview (z-buffer renderer) of each part in print orientation, or of the complete assembled frame including the stand (checkbox "Complete frame")
 - Exports all STL files plus assembly instructions and the configuration
-- **File menu**: new, open and save configurations (JSON, also the `config.json` written with the STL files), choose the output folder, export – with keyboard shortcuts (Ctrl+N/O/S, Ctrl+Shift+S, Ctrl+E, Ctrl+Q); the window title shows the file name and unsaved changes
+- **Open in slicer**: exports and opens the STL files directly in PrusaSlicer, OrcaSlicer, Bambu Studio, UltiMaker Cura or SuperSlicer (found automatically, also as Flatpak) or any other chosen program
+- **Reset buttons** (⟲) next to each settings section restore its defaults
+- **File menu**: new, open and save configurations (JSON, also the `config.json` written with the STL files), choose the output folder, export, open in slicer – with keyboard shortcuts (Ctrl+N/O/S, Ctrl+Shift+S, Ctrl+E, Ctrl+Shift+E, Ctrl+Q); the window title shows the file name and unsaved changes
 - **Languages**: English and German (user interface, messages and instructions); defaults to the system language
 
 ## Tool-free design
@@ -49,8 +48,7 @@ The frame assembles **without tools and without glue**.
 | Frame pieces (dovetail) | dovetail joints pushed together vertically; glass and back panel also keep the pieces aligned |
 | Frame pieces (mitre, dowels) | 45° mitres; printed dowel pins sit in holes perpendicular to the mitre faces; the holes have a teardrop profile (45° roof) so they print without supports |
 | Frame pieces (mitre, key) | 45° mitres; a printed bow-tie key is pressed into a recess spanning the joint on the back and locks both pieces; the recess does not reach the front |
-| Back panel | sits flush in the rebate (recessed turn buttons: level with the pocket floor) |
-| Turn buttons | pressed onto slotted snap pegs on the back of the frame (or in pockets); they click into place and turn over the back panel |
+| Back panel | sits flush in the rebate |
 | Snap tabs | a slot behind each panel edge forms a spring beam with a nub (45° lead-in on the picture side); press the panel in, release by pushing the beam inwards through the slot |
 | Hanger | keyhole or sawtooth slot built into the frame, with a pocket for the nail head |
 | Stand legs | a hook on each leg drops into a slot in the back of a side rail; pushed down it locks, pushed up it comes off again (e.g. for hanging the frame) |
@@ -59,10 +57,9 @@ The frame assembles **without tools and without glue**.
 ## Print optimization
 
 - All parts are already in print orientation and need **no supports**
-- Slopes (chamfers, roundings, peg heads) are real surfaces, not staircases
+- Slopes (chamfers, roundings) are real surfaces, not staircases
 - Rounded profile: its lower part is a 45° chamfer, so there is no overhang
 - Keyhole pocket with a 45° transition to the lip
-- Chamfer in the turn button bore to compensate for elephant's foot
 - Meshes are watertight and manifold (every edge used exactly twice), which the tests check
 
 ## Download
@@ -93,7 +90,6 @@ picture-frame-generator export --language german          # German messages and 
 |---|---|
 | `frame.stl` or `frame_piece_N.stl` | frame (split if necessary) |
 | `back_panel.stl` or `back_panel_piece_N.stl` | back panel |
-| `turn_buttons.stl` | all turn buttons on one plate (not with snap tabs) |
 | `hidden_keys.stl` | bow-tie keys (key joint only) |
 | `dowel_pins.stl` | dowel pins (dowel joint only) |
 | `stand_legs.stl` / `stand_leg.stl` | stand legs (if selected; `stand_leg.stl` is printed twice if both do not fit on the bed) |

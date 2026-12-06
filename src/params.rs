@@ -147,47 +147,20 @@ impl Stand {
     }
 }
 
-/// How the back panel is held in the frame.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub enum BackFix {
-    /// Turn buttons on slotted pegs on the back of the frame (protrude 4.4 mm)
-    TurnButtons,
-    /// Turn buttons sunk into pockets, flush with the back (deeper frame)
-    RecessedButtons,
-    /// Spring tabs in the back panel snap into pockets in the rebate (flush, no extra parts)
-    SnapTabs,
+/// A section of the settings in the user interface (for resetting it).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Section {
+    Picture,
+    Frame,
+    Texture,
+    Hanging,
+    Printer,
 }
 
-impl BackFix {
-    pub const ALL: [BackFix; 3] = [BackFix::TurnButtons, BackFix::RecessedButtons, BackFix::SnapTabs];
-    pub fn name(self, l: Language) -> &'static str {
-        match self {
-            BackFix::TurnButtons => tr!(l, "Turn buttons (on top)", "Drehriegel (aufgesetzt)"),
-            BackFix::RecessedButtons => tr!(l, "Turn buttons (recessed, flush)", "Drehriegel (versenkt, bündig)"),
-            BackFix::SnapTabs => tr!(l, "Snap tabs (flush, no extra parts)", "Rastlaschen (bündig, ohne Zusatzteile)"),
-        }
-    }
-    pub fn hint(self, l: Language) -> &'static str {
-        match self {
-            BackFix::TurnButtons => tr!(
-                l,
-                "Turn buttons snap onto pegs on the back of the frame and protrude 4.4 mm",
-                "Drehriegel werden auf Zapfen an der Rahmenrückseite gesteckt und stehen 4.4 mm vor"
-            ),
-            BackFix::RecessedButtons => tr!(
-                l,
-                "The turn buttons sit in pockets – nothing protrudes, the frame gets 4.4 mm deeper",
-                "Die Drehriegel liegen in Taschen – nichts steht vor, der Rahmen wird 4.4 mm tiefer"
-            ),
-            BackFix::SnapTabs => tr!(
-                l,
-                "Flexible tabs in the back panel snap into pockets in the rebate – completely flush, \
-                 no extra parts. Release by pressing the tabs inwards through the slot.",
-                "Federnde Laschen in der Rückwand rasten in Taschen im Falz ein – komplett bündig, \
-                 keine Zusatzteile. Lösen durch Eindrücken der Laschen durch den Schlitz."
-            ),
-        }
-    }
+impl Section {
+    #[cfg(test)]
+    pub const ALL: [Section; 5] =
+        [Section::Picture, Section::Frame, Section::Texture, Section::Hanging, Section::Printer];
 }
 
 /// Surface texture pressed into the front of the frame.
@@ -299,8 +272,6 @@ pub struct Params {
 
     // Back panel
     pub back_panel_thickness: f64,
-    /// How the back panel is held
-    pub back_fix: BackFix,
 
     // Front texture
     pub texture: Texture,
@@ -346,6 +317,57 @@ pub struct Params {
 
 impl Params {
     /// Effective glass thickness (0 without glass).
+    /// Reset the settings of one section of the user interface to the defaults.
+    pub fn reset_section(&mut self, section: Section) {
+        let d = Params::default();
+        match section {
+            Section::Picture => {
+                self.picture_width = d.picture_width;
+                self.picture_height = d.picture_height;
+                self.picture_thickness = d.picture_thickness;
+                self.with_glass = d.with_glass;
+                self.glass_thickness = d.glass_thickness;
+                self.picture_clearance = d.picture_clearance;
+            }
+            Section::Frame => {
+                self.shape = d.shape;
+                self.corner_radius = d.corner_radius;
+                self.profile = d.profile;
+                self.profile_size = d.profile_size;
+                self.frame_width = d.frame_width;
+                self.overlap = d.overlap;
+                self.front_wall = d.front_wall;
+                self.inner_chamfer = d.inner_chamfer;
+                self.back_panel_thickness = d.back_panel_thickness;
+            }
+            Section::Texture => {
+                self.texture = d.texture;
+                self.texture_depth = d.texture_depth;
+                self.texture_scale = d.texture_scale;
+                self.texture_rotation = d.texture_rotation;
+                self.texture_border = d.texture_border;
+                self.texture_invert = d.texture_invert;
+                self.texture_resolution = d.texture_resolution;
+                self.texture_image = d.texture_image;
+            }
+            Section::Hanging => {
+                self.hanger = d.hanger;
+                self.hanger_count = d.hanger_count;
+                self.hanger_sides = d.hanger_sides;
+                self.stand = d.stand;
+                self.tilt = d.tilt;
+            }
+            Section::Printer => {
+                self.bed_x = d.bed_x;
+                self.bed_y = d.bed_y;
+                self.printer = d.printer;
+                self.joint = d.joint;
+                self.always_split = d.always_split;
+                self.tolerance = d.tolerance;
+            }
+        }
+    }
+
     pub fn glass(&self) -> f64 {
         if self.with_glass {
             self.glass_thickness.max(0.0)
@@ -376,7 +398,6 @@ impl Default for Params {
             hanger: Hanger::Keyhole,
             hanger_count: 1,
             hanger_sides: HangerSides::Both,
-            back_fix: BackFix::SnapTabs,
             texture: Texture::None,
             texture_depth: 0.6,
             texture_scale: 5.0,
@@ -435,3 +456,59 @@ pub const PRINTERS: [(&str, f64, f64); 21] = [
     ("Bambu Lab H3C", 330.0, 320.0),
     ("Generic 220 x 220", 220.0, 220.0),
 ];
+
+#[cfg(test)]
+mod section_tests {
+    use super::*;
+
+    #[test]
+    fn reset_sections_cover_all_settings() {
+        // every setting except the language belongs to a section
+        let mut p = Params {
+            picture_width: 1.0,
+            picture_height: 2.0,
+            picture_thickness: 3.0,
+            with_glass: true,
+            glass_thickness: 4.0,
+            picture_clearance: 5.0,
+            shape: FrameShape::Oval,
+            corner_radius: 6.0,
+            profile: Profile::Flat,
+            profile_size: 7.0,
+            frame_width: 8.0,
+            overlap: 9.0,
+            front_wall: 10.0,
+            inner_chamfer: 11.0,
+            back_panel_thickness: 12.0,
+            texture: Texture::Knurl,
+            texture_depth: 13.0,
+            texture_scale: 14.0,
+            texture_rotation: 15.0,
+            texture_border: 16.0,
+            texture_invert: true,
+            texture_resolution: 17.0,
+            texture_image: "x.png".into(),
+            hanger: Hanger::None,
+            hanger_count: 2,
+            hanger_sides: HangerSides::Long,
+            stand: Stand::BackLegs,
+            tilt: 18.0,
+            bed_x: 19.0,
+            bed_y: 20.0,
+            printer: "x".into(),
+            joint: Joint::Dowel,
+            always_split: true,
+            tolerance: 21.0,
+            language: Language::German,
+        };
+        // a section only touches its own settings
+        let mut q = p.clone();
+        q.reset_section(Section::Texture);
+        assert_eq!(q.frame_width, 8.0);
+        assert_eq!(q.texture, Params::default().texture);
+        for s in Section::ALL {
+            p.reset_section(s);
+        }
+        assert_eq!(p, Params { language: Language::German, ..Params::default() });
+    }
+}

@@ -4,6 +4,7 @@ mod extrude;
 mod gui;
 mod mesh;
 mod params;
+mod slicer;
 mod texture;
 
 use clap::{Parser, Subcommand};
