@@ -542,34 +542,80 @@ fn split_candidates(joint: Joint) -> Vec<Vec<Cut>> {
 // Hanging features
 // ---------------------------------------------------------------------------
 
+/// Shape of a hanger in the local coordinates of its rail: x along the rail,
+/// y pointing up when the frame hangs from this rail.
 #[derive(Clone, Copy, Debug)]
-enum HangerFeature {
+enum HangerShape {
     Keyhole { cx: f64, yb: f64, yt: f64 },
     Sawtooth { cx: f64, y0: f64, y1: f64, len: f64 },
 }
 
+/// A hanger in the rail on side `k` (1 = top rail, 0 = side rail, see `cut_dirs`).
+#[derive(Clone, Copy, Debug)]
+struct HangerFeature {
+    shape: HangerShape,
+    k: usize,
+}
+
+/// "Up" direction and direction along the rail (local x) for the rail on side k.
+/// The mapping is a rotation, so contours keep their orientation.
+fn rail_axes(k: usize) -> (P2, P2) {
+    let (up, _) = cut_dirs(Cut::Axis(k));
+    (up, [up[1], -up[0]])
+}
+
+fn rail_to_world(k: usize, p: P2) -> P2 {
+    let (up, along) = rail_axes(k);
+    [
+        p[0] * along[0] + p[1] * up[0],
+        p[0] * along[1] + p[1] * up[1],
+    ]
+}
+
+/// Extent of a (symmetric) quarter outline towards the rail on side k, at
+/// position x along the rail.
+fn rail_extent(q: &[P2], k: usize, x: f64) -> f64 {
+    if k % 2 == 1 {
+        y_at_x(q, x)
+    } else {
+        let sw: Vec<P2> = q.iter().map(|p| [p[1], p[0]]).collect();
+        y_at_x(&sw, x)
+    }
+}
+
 impl HangerFeature {
+    /// Centre in local rail coordinates.
+    fn local_center(&self) -> P2 {
+        match self.shape {
+            HangerShape::Keyhole { cx, yb, yt } => [cx, (yb + yt) / 2.0],
+            HangerShape::Sawtooth { cx, y0, y1, .. } => [cx, (y0 + y1) / 2.0],
+        }
+    }
     fn center(&self) -> P2 {
-        match *self {
-            HangerFeature::Keyhole { cx, yb, yt } => [cx, (yb + yt) / 2.0],
-            HangerFeature::Sawtooth { cx, y0, y1, .. } => [cx, (y0 + y1) / 2.0],
+        rail_to_world(self.k, self.local_center())
+    }
+    /// Lowest point (local y) of the cut-out.
+    fn local_bottom(&self) -> f64 {
+        match self.shape {
+            HangerShape::Keyhole { yb, .. } => yb - KH_HEAD_R,
+            HangerShape::Sawtooth { y0, .. } => y0,
         }
     }
     fn half_width(&self) -> f64 {
-        match *self {
-            HangerFeature::Keyhole { .. } => KH_HEAD_R,
-            HangerFeature::Sawtooth { len, .. } => len / 2.0 + 2.5,
+        match self.shape {
+            HangerShape::Keyhole { .. } => KH_HEAD_R,
+            HangerShape::Sawtooth { len, .. } => len / 2.0 + 2.5,
         }
     }
     fn depth(&self) -> f64 {
-        match self {
-            HangerFeature::Keyhole { .. } => KH_LIP + (KH_HEAD_R - KH_SHANK_R) + KH_POCKET,
-            HangerFeature::Sawtooth { .. } => ST_LIP + ST_POCKET,
+        match self.shape {
+            HangerShape::Keyhole { .. } => KH_LIP + (KH_HEAD_R - KH_SHANK_R) + KH_POCKET,
+            HangerShape::Sawtooth { .. } => ST_LIP + ST_POCKET,
         }
     }
     fn z_planes(&self, d: f64) -> Vec<f64> {
-        match self {
-            HangerFeature::Keyhole { .. } => {
+        match self.shape {
+            HangerShape::Keyhole { .. } => {
                 let chamfer = KH_HEAD_R - KH_SHANK_R;
                 let zp1 = d - KH_LIP - chamfer;
                 let mut v = vec![d - self.depth(), d - KH_LIP];
@@ -578,7 +624,7 @@ impl HangerFeature {
                 }
                 v
             }
-            HangerFeature::Sawtooth { .. } => vec![d - self.depth(), d - ST_LIP],
+            HangerShape::Sawtooth { .. } => vec![d - self.depth(), d - ST_LIP],
         }
     }
     /// Hole contour (CCW) at height z inside the layer whose mid height is zm.
@@ -586,8 +632,8 @@ impl HangerFeature {
         if zm < d - self.depth() {
             return None;
         }
-        match *self {
-            HangerFeature::Keyhole { cx, yb, yt } => {
+        let local = match self.shape {
+            HangerShape::Keyhole { cx, yb, yt } => {
                 let chamfer = KH_HEAD_R - KH_SHANK_R;
                 let zp1 = d - KH_LIP - chamfer;
                 let r = if zm < zp1 {
@@ -597,13 +643,13 @@ impl HangerFeature {
                 } else {
                     KH_SHANK_R
                 };
-                Some(keyhole(cx, yb, yt, r))
+                keyhole(cx, yb, yt, r)
             }
-            HangerFeature::Sawtooth { cx, y0, y1, len } => {
+            HangerShape::Sawtooth { cx, y0, y1, len } => {
                 if zm < d - ST_LIP {
                     let hw = len / 2.0 + 2.5;
                     let yt = y1 + ST_HEAD_ROOM;
-                    Some(vec![[cx - hw, y0], [cx + hw, y0], [cx + hw, yt], [cx - hw, yt]])
+                    vec![[cx - hw, y0], [cx + hw, y0], [cx + hw, yt], [cx - hw, yt]]
                 } else {
                     let (x0, x1) = (cx - len / 2.0, cx + len / 2.0);
                     let n = ((len / 5.0).floor() as usize).max(2);
@@ -616,10 +662,16 @@ impl HangerFeature {
                         }
                     }
                     v.push([x0, y1 - ST_TOOTH_H]);
-                    Some(v)
+                    v
                 }
             }
-        }
+        };
+        Some(
+            local
+                .into_iter()
+                .map(|p| rail_to_world(self.k, p))
+                .collect(),
+        )
     }
 }
 
@@ -847,6 +899,29 @@ fn rings_to_mp(rings: &[Vec<P2>]) -> geo::MultiPolygon<f64> {
             .map(|(o, h)| Polygon::new(ls(o), h))
             .collect(),
     )
+}
+
+fn bbox(r: &[P2]) -> [f64; 4] {
+    r.iter().fold(
+        [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ],
+        |b, p| {
+            [
+                b[0].min(p[0]),
+                b[1].min(p[1]),
+                b[2].max(p[0]),
+                b[3].max(p[1]),
+            ]
+        },
+    )
+}
+
+fn bbox_overlap(a: &[f64; 4], b: &[f64; 4], margin: f64) -> bool {
+    a[0] - margin <= b[2] && b[0] - margin <= a[2] && a[1] - margin <= b[3] && b[1] - margin <= a[3]
 }
 
 fn boolean(rings: &[Vec<P2>], add: &[Vec<P2>], sub: &[Vec<P2>]) -> Vec<Vec<P2>> {
@@ -1483,71 +1558,150 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     if p.hanger != Hanger::None {
         let oq = &quarter(outer, ao, bo, 0.0).pts;
         let iq = &rebate_q.pts;
-        let two = axis_cut(1) || 2.0 * ao > 300.0;
-        let xs: Vec<f64> = if two { vec![-ar / 2.0, ar / 2.0] } else { vec![0.0] };
-        let mut ok = true;
-        let mut new = Vec::new();
-        for &cx in &xs {
+        // the top rail (k = 1) runs along the picture width
+        let top_is_long = p.picture_width > p.picture_height;
+        let mut rails = Vec::new();
+        if p.hanger_sides.short() {
+            rails.push(if top_is_long { 0 } else { 1 });
+        }
+        if p.hanger_sides.long() {
+            rails.push(if top_is_long { 1 } else { 0 });
+        }
+        rails.sort();
+        for &k in rails.iter().rev() {
+            let long = (k == 1) == top_is_long;
+            let side_name = if long {
+                tr!(l, "long side", "Längsseite")
+            } else {
+                tr!(l, "short side", "Querseite")
+            };
+            // half length of the rail (rebate)
+            let half = if k == 1 { ar } else { br };
+            let mut count = p.hanger_count.clamp(1, 2);
+            if count == 1 && axis_cut(k) {
+                count = 2;
+                info.push(tr!(
+                    l,
+                    format!(
+                        "The rail on the {side_name} is split in the middle: \
+                         two hangers are used instead of one."
+                    ),
+                    format!(
+                        "Die Leiste der {side_name} ist in der Mitte geteilt: \
+                         es werden zwei statt einer Aufhängung verwendet."
+                    )
+                ));
+            }
+            let two = count == 2;
+            // extent of a joint on the cut in the middle of this rail
+            let joint_ext = cuts
+                .iter()
+                .zip(&joints)
+                .filter(|(c, _)| **c == Cut::Axis(k))
+                .map(|(_, j)| (j.head / 2.0).hypot(j.length) + j.clearance)
+                .fold(0.0, f64::max);
             let (hw, height) = match p.hanger {
                 Hanger::Keyhole => (KH_HEAD_R, KH_TRAVEL + 2.0 * KH_HEAD_R),
                 _ => {
-                    let len = if two { (ar * 0.3).min(30.0) } else { (ar * 0.6).min(50.0) };
+                    let len = if two { (half * 0.3).min(30.0) } else { (half * 0.6).min(50.0) };
                     (len / 2.0 + 2.5, ST_OPENING_H + ST_HEAD_ROOM)
                 }
             };
-            let samples: Vec<f64> = (0..=8)
-                .map(|i| cx - hw - WALL + (2.0 * (hw + WALL)) * i as f64 / 8.0)
-                .collect();
-            let y_in = samples
-                .iter()
-                .map(|&x| y_at_x(iq, x))
-                .fold(f64::NEG_INFINITY, f64::max);
-            let y_out = samples
-                .iter()
-                .map(|&x| y_at_x(oq, x))
-                .fold(f64::INFINITY, f64::min);
-            if y_out - y_in < height + 2.0 * WALL {
-                ok = false;
-                break;
-            }
-            let yc = (y_in + y_out) / 2.0;
-            new.push(match p.hanger {
-                Hanger::Keyhole => HangerFeature::Keyhole {
-                    cx,
-                    yb: yc - KH_TRAVEL / 2.0,
-                    yt: yc + KH_TRAVEL / 2.0,
-                },
-                _ => {
-                    let len = 2.0 * (hw - 2.5);
-                    let y0 = yc - height / 2.0;
-                    HangerFeature::Sawtooth {
-                        cx,
-                        y0,
-                        y1: y0 + ST_OPENING_H,
-                        len,
-                    }
+            // two hangers at half the rail length; on curved rails (oval) they
+            // move closer together until they fit
+            let spreads: &[f64] = if two {
+                &[0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2]
+            } else {
+                &[0.0]
+            };
+            let place = |cx: f64| -> Option<HangerFeature> {
+                let samples: Vec<f64> = (0..=8)
+                    .map(|i| cx - hw - WALL + (2.0 * (hw + WALL)) * i as f64 / 8.0)
+                    .collect();
+                let y_in = samples
+                    .iter()
+                    .map(|&x| rail_extent(iq, k, x))
+                    .fold(f64::NEG_INFINITY, f64::max);
+                let y_out = samples
+                    .iter()
+                    .map(|&x| rail_extent(oq, k, x))
+                    .fold(f64::INFINITY, f64::min);
+                if y_out - y_in < height + 2.0 * WALL {
+                    return None;
                 }
+                let yc = (y_in + y_out) / 2.0;
+                let shape = match p.hanger {
+                    Hanger::Keyhole => HangerShape::Keyhole {
+                        cx,
+                        yb: yc - KH_TRAVEL / 2.0,
+                        yt: yc + KH_TRAVEL / 2.0,
+                    },
+                    _ => {
+                        let y0 = yc - height / 2.0;
+                        HangerShape::Sawtooth {
+                            cx,
+                            y0,
+                            y1: y0 + ST_OPENING_H,
+                            len: 2.0 * (hw - 2.5),
+                        }
+                    }
+                };
+                Some(HangerFeature { shape, k })
+            };
+            let found = spreads.iter().find_map(|&f| {
+                let xs: Vec<f64> = if two {
+                    vec![-half * f, half * f]
+                } else {
+                    vec![0.0]
+                };
+                // the two hangers must keep apart and clear of a joint in the middle
+                if two
+                    && (2.0 * half * f < 2.0 * hw + 10.0 || half * f - hw - WALL < joint_ext + 1.0)
+                {
+                    return None;
+                }
+                xs.iter().map(|&cx| place(cx)).collect::<Option<Vec<_>>>()
             });
-        }
-        if ok {
-            hangers = new;
-            let (n, name) = (hangers.len(), p.hanger.name(l));
-            info.push(tr!(
-                l,
-                format!("Hanger: {n} x {name} in the top rail."),
-                format!("Aufhängung: {n} x {name} in der oberen Leiste.")
-            ));
-        } else {
-            warnings.push(
-                tr!(
+            // two do not fit (curved rail): one in the middle, unless the rail is split there
+            let found = match found {
+                None if two && !axis_cut(k) => {
+                    let one = place(0.0).map(|h| vec![h]);
+                    if one.is_some() {
+                        info.push(tr!(
+                            l,
+                            format!(
+                                "There is only room for one hanger in the rail on the {side_name}."
+                            ),
+                            format!("In der Leiste der {side_name} hat nur eine Aufhängung Platz.")
+                        ));
+                    }
+                    one
+                }
+                f => f,
+            };
+            let ok = found.is_some();
+            let new = found.unwrap_or_default();
+            if ok {
+                let (n, name) = (new.len(), p.hanger.name(l));
+                hangers.extend(new);
+                info.push(tr!(
                     l,
-                    "The top rail is too narrow for the selected hanger – \
-                     please choose a wider frame. The hanger was omitted.",
-                    "Die obere Rahmenleiste ist zu schmal für die gewählte Aufhängung – \
-                     bitte Rahmen breiter wählen. Die Aufhängung wurde weggelassen."
-                )
-                .into(),
-            );
+                    format!("Hanger: {n} x {name} in the rail on the {side_name}."),
+                    format!("Aufhängung: {n} x {name} in der Leiste der {side_name}.")
+                ));
+            } else {
+                warnings.push(tr!(
+                    l,
+                    format!(
+                        "The rail on the {side_name} is too narrow for the selected hanger – \
+                         please choose a wider frame. The hanger was omitted there."
+                    ),
+                    format!(
+                        "Die Rahmenleiste der {side_name} ist zu schmal für die gewählte Aufhängung – \
+                         bitte Rahmen breiter wählen. Die Aufhängung wurde dort weggelassen."
+                    )
+                ));
+            }
         }
     }
 
@@ -1665,15 +1819,12 @@ pub fn generate(p: &Params) -> Result<Design, String> {
             if p.back_fix != BackFix::SnapTabs {
                 return true;
             }
-            let y_min = match *h {
-                HangerFeature::Keyhole { yb, .. } => yb - KH_HEAD_R,
-                HangerFeature::Sawtooth { y0, .. } => y0,
-            };
+            let y_min = h.local_bottom();
             let hw = h.half_width();
-            let cx = h.center()[0];
+            let cx = h.local_center()[0];
             let y_reb = [cx - hw, cx, cx + hw]
                 .iter()
-                .map(|&x| y_at_x(&rebate_q.pts, x))
+                .map(|&x| rail_extent(&rebate_q.pts, h.k, x))
                 .fold(f64::NEG_INFINITY, f64::max);
             y_min - y_reb < SNAP_ENGAGE + SNAP_CLEAR + WALL
         })
@@ -1800,21 +1951,31 @@ pub fn generate(p: &Params) -> Result<Design, String> {
                 m.rebate_q()
             };
             let mut rs = piece_rings(&oq, Some(&iq), &cuts, &joints, pi, edge_type(z, zm));
-            for h in &my_hangers {
-                if let Some(r) = h.ring(m.depth, z, zm) {
-                    rs.push(rev(r));
-                }
-            }
             let cut: Vec<Vec<P2>> = my_pockets
                 .iter()
                 .filter(|x| zm > x.0 && zm < x.1)
                 .flat_map(|x| x.2.iter().cloned())
                 .collect();
-            if cut.is_empty() {
+            // hanger holes that keep clear of the pockets are added after the
+            // boolean operation, which could move their vertices slightly
+            let mut separate = Vec::new();
+            for h in &my_hangers {
+                if let Some(r) = h.ring(m.depth, z, zm) {
+                    let rb = bbox(&r);
+                    if cut.iter().any(|c| bbox_overlap(&rb, &bbox(c), 0.5)) {
+                        rs.push(rev(r));
+                    } else {
+                        separate.push(rev(r));
+                    }
+                }
+            }
+            let mut rs = if cut.is_empty() {
                 rs
             } else {
                 boolean(&rs, &[], &cut)
-            }
+            };
+            rs.extend(separate);
+            rs
         };
         let mut layers = Vec::new();
         for w in zs.windows(2) {
@@ -2183,12 +2344,13 @@ fn anchor_positions(
             let w = w - BUTTON_R;
             blocked.push((-w, w));
         }
-        if k == 1 {
-            for h in hangers {
-                let c = h.center()[0];
-                let w = h.half_width() + 3.0;
-                blocked.push((c - w, c + w));
-            }
+        for h in hangers.iter().filter(|h| h.k == k) {
+            // position along the side (s runs along t, see side_point)
+            let (_, t) = cut_dirs(Cut::Axis(k));
+            let c = h.center();
+            let c = c[0] * t[0] + c[1] * t[1];
+            let w = h.half_width() + 3.0;
+            blocked.push((c - w, c + w));
         }
         if k == 3 {
             for &fx in foot_x {
@@ -2541,8 +2703,8 @@ fn instructions(
     }
     n += 1;
     if !hangers.is_empty() {
-        let txt = match hangers[0] {
-            HangerFeature::Keyhole { .. } => tr!(
+        let txt = match hangers[0].shape {
+            HangerShape::Keyhole { .. } => tr!(
                 l,
                 "Leave a nail or screw head (max. 7.5 mm head, max. 3.2 mm shank) \
                  protruding about 4 mm from the wall, insert it into the round opening \
@@ -2551,7 +2713,7 @@ fn instructions(
                  ca. 4 mm aus der Wand stehen lassen, in die runde Öffnung stecken \
                  und den Rahmen nach unten ziehen."
             ),
-            HangerFeature::Sawtooth { .. } => tr!(
+            HangerShape::Sawtooth { .. } => tr!(
                 l,
                 "Leave a nail protruding about 4–5 mm from the wall, guide the opening \
                  over it and let it rest in one of the teeth (pick a tooth to level the frame).",
@@ -2560,21 +2722,63 @@ fn instructions(
                  lässt sich der Rahmen ausrichten)."
             ),
         };
-        let dist = m.ar;
-        let more = if hangers.len() > 1 {
-            tr!(
-                l,
-                format!(" Two hanging points, {dist:.0} mm apart."),
-                format!(" Zwei Aufhängepunkte im Abstand von {dist:.0} mm.")
-            )
-        } else {
-            String::new()
-        };
         s += &tr!(
             l,
-            format!("  {n}. Hanging: {txt}{more}\n"),
-            format!("  {n}. Aufhängen: {txt}{more}\n")
+            format!("  {n}. Hanging: {txt}\n"),
+            format!("  {n}. Aufhängen: {txt}\n")
         );
+        let top_is_long = p.picture_width > p.picture_height;
+        for k in [1usize, 0] {
+            let cnt = hangers.iter().filter(|h| h.k == k).count();
+            if cnt == 0 {
+                continue;
+            }
+            let long = (k == 1) == top_is_long;
+            let (side, orient) = if long {
+                (
+                    tr!(l, "long side", "Längsseite"),
+                    tr!(l, "landscape", "Querformat"),
+                )
+            } else {
+                (
+                    tr!(l, "short side", "Querseite"),
+                    tr!(l, "portrait", "Hochformat"),
+                )
+            };
+            let rail = if k == 1 {
+                tr!(l, "top rail", "oberen Leiste").to_string()
+            } else {
+                tr!(
+                    l,
+                    "left rail (seen from the front) – turn the frame 90° clockwise so that \
+                     this rail is at the top",
+                    "linken Leiste (von vorne gesehen) – den Rahmen um 90° im Uhrzeigersinn \
+                     drehen, sodass diese Leiste oben ist"
+                )
+                .to_string()
+            };
+            let xs: Vec<f64> = hangers
+                .iter()
+                .filter(|h| h.k == k)
+                .map(|h| h.local_center()[0])
+                .collect();
+            let dist = xs.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b))
+                - xs.iter().fold(f64::INFINITY, |a, &b| a.min(b));
+            let points = if cnt > 1 {
+                tr!(
+                    l,
+                    format!("two hanging points, {dist:.0} mm apart"),
+                    format!("zwei Aufhängepunkte im Abstand von {dist:.0} mm")
+                )
+            } else {
+                tr!(l, "one hanging point", "ein Aufhängepunkt").to_string()
+            };
+            s += &tr!(
+                l,
+                format!("       {side} ({orient}): {points} in the {rail}.\n"),
+                format!("       {side} ({orient}): {points} in der {rail}.\n")
+            );
+        }
         n += 1;
     }
     if feet > 0 {
@@ -2665,6 +2869,69 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn hanger_sides_and_count() {
+        let n_hangers = |d: &Design| -> usize {
+            d.info
+                .iter()
+                .filter_map(|s| s.strip_prefix("Hanger: "))
+                .map(|s| s.split(' ').next().unwrap().parse::<usize>().unwrap())
+                .sum()
+        };
+        for (w, h) in [(100.0, 150.0), (150.0, 100.0), (130.0, 130.0)] {
+            for shape in FrameShape::ALL {
+                for hanger in [Hanger::Keyhole, Hanger::Sawtooth] {
+                    for sides in HangerSides::ALL {
+                        for count in [1, 2] {
+                            for back_fix in BackFix::ALL {
+                                let p = Params {
+                                    picture_width: w,
+                                    picture_height: h,
+                                    shape,
+                                    hanger,
+                                    hanger_sides: sides,
+                                    hanger_count: count,
+                                    back_fix,
+                                    ..Params::default()
+                                };
+                                let d = check(&p);
+                                let tolerated = shape == FrameShape::Oval
+                                    && back_fix == BackFix::RecessedButtons;
+                                assert!(
+                                    tolerated || d.warnings.is_empty(),
+                                    "{p:?}: {:?}",
+                                    d.warnings
+                                );
+                                let rails = if sides == HangerSides::Both { 2 } else { 1 };
+                                let n = n_hangers(&d);
+                                if shape == FrameShape::Oval {
+                                    // curved rails may only have room for one
+                                    assert!(n >= rails && n <= rails * count as usize, "{p:?}");
+                                } else {
+                                    assert_eq!(n, rails * count as usize, "{p:?}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // a rail split in the middle gets two hangers, also on the long side
+        for joint in Joint::ALL {
+            let p = Params {
+                joint,
+                always_split: true,
+                hanger_sides: HangerSides::Both,
+                ..Params::default()
+            };
+            let d = check(&p);
+            assert!(d.warnings.is_empty(), "{joint:?}: {:?}", d.warnings);
+            assert!(n_hangers(&d) >= 2, "{joint:?}");
+            assert!(d.instructions.contains("long side (landscape)"));
+            assert!(d.instructions.contains("short side (portrait)"));
         }
     }
 

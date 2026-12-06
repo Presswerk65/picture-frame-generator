@@ -543,6 +543,40 @@ impl App {
                     }
                 });
             ui.end_row();
+            if p.hanger != Hanger::None {
+                ui.label(tr!(l, "Rails", "Leisten")).on_hover_text(tr!(
+                    l,
+                    "Rails with a hanger: on the short side the frame hangs in portrait, \
+                     on the long side in landscape; with both it can be hung either way",
+                    "Leisten mit Aufhängung: an der Querseite hängt der Rahmen hoch, \
+                     an der Längsseite quer; mit beiden lässt er sich wahlweise hoch oder quer aufhängen"
+                ));
+                ui.horizontal(|ui| {
+                    let (mut short, mut long) = (p.hanger_sides.short(), p.hanger_sides.long());
+                    ui.checkbox(&mut short, tr!(l, "Short side (portrait)", "Querseite (hoch)"));
+                    ui.checkbox(&mut long, tr!(l, "Long side (landscape)", "Längsseite (quer)"));
+                    // at least one rail stays selected
+                    p.hanger_sides = match (short, long) {
+                        (true, true) => HangerSides::Both,
+                        (true, false) => HangerSides::Short,
+                        (false, true) => HangerSides::Long,
+                        (false, false) => p.hanger_sides,
+                    };
+                });
+                ui.end_row();
+                ui.label(tr!(l, "Number per rail", "Anzahl pro Leiste")).on_hover_text(tr!(
+                    l,
+                    "One hanger in the middle or two (more stable, for wide frames). \
+                     A rail that is split in the middle always gets two.",
+                    "Eine Aufhängung in der Mitte oder zwei (stabiler, für breite Rahmen). \
+                     Eine in der Mitte geteilte Leiste erhält immer zwei."
+                ));
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut p.hanger_count, 1, "1");
+                    ui.selectable_value(&mut p.hanger_count, 2, "2");
+                });
+                ui.end_row();
+            }
             ui.label(tr!(l, "Stand", "Standfuss"));
             egui::ComboBox::from_id_salt("stand")
                 .selected_text(p.stand.name(l))

@@ -3,6 +3,8 @@
 A Rust application that generates parametric picture frames as **STL files optimized for 3D printing**.
 The frame assembles **without tools and without glue**.
 
+![Picture Frame Generator: settings on the left, 3D preview of the frame in print orientation on the right](docs/screenshot.png)
+
 ## Features
 
 - **Picture size**: any size in mm or a preset format (9×13 cm up to A4), portrait or landscape
@@ -20,7 +22,10 @@ The frame assembles **without tools and without glue**.
   - *Turn buttons (recessed)*: the buttons sit in pockets, nothing protrudes (frame 4.4 mm deeper)
   - *Snap tabs* (default): spring tabs in the back panel click into pockets in the rebate wall –
     completely flush, no extra parts, no extra depth
-- **Hanger**: integrated keyhole or integrated sawtooth hanger, recessed into the top rail
+- **Hanger**: integrated keyhole or integrated sawtooth hanger, recessed into the rail on the
+  short side (hangs portrait), the long side (hangs landscape) or both at the same time (default:
+  the frame can be hung portrait or landscape);
+  one hanger in the middle or two per rail
 - **Stand**: clip-on feet with adjustable tilt
 - **Joint type** for split frames:
   - *Dovetail*: pieces are joined at the centre of the sides (2 or 4 pieces)
@@ -109,5 +114,5 @@ picture-frame-generator export --language german          # German messages and 
 cargo test --release
 ```
 
-The tests generate every combination of shape, profile, hanger and stand, plus split large formats,
+The tests generate every combination of shape, profile, hanger (incl. sides and number) and stand, plus split large formats,
 and check every mesh for watertightness, positive volume and fit on the print bed.
