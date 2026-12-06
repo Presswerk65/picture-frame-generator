@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.0] – 2026-12-06
 
 ### Added
 - Hanger position: hangers can be placed in the rail on the short side (frame hangs portrait), on the long side (landscape) or – the default – on both at the same time, so the frame can be hung portrait or landscape. Two check boxes in the user interface.
@@ -8,6 +8,7 @@
 
 ### Changed
 - Two hangers are no longer chosen automatically for wide frames; the number is now a setting (default 1).
+- The README shows a screenshot of the user interface.
 
 ## [0.2.0] – 2026-12-05
 
