@@ -3,7 +3,7 @@
 A Rust application that generates parametric picture frames as **STL files optimized for 3D printing**.
 The frame assembles **without tools and without glue**.
 
-![Picture Frame Generator: settings on the left, 3D preview of the frame in print orientation on the right](docs/screenshot.png)
+![Picture Frame Generator: settings on the left with a reset button per section, 3D preview of the assembled frame with stand legs on the right, export and "Open in slicer" at the bottom](docs/screenshot.png)
 
 ## Features
 
@@ -39,6 +39,17 @@ The frame assembles **without tools and without glue**.
 - **Reset buttons** (⟲) next to each settings section restore its defaults
 - **File menu**: new, open and save configurations (JSON, also the `config.json` written with the STL files), choose the output folder, export, open in slicer – with keyboard shortcuts (Ctrl+N/O/S, Ctrl+Shift+S, Ctrl+E, Ctrl+Shift+E, Ctrl+Q); the window title shows the file name and unsaved changes
 - **Languages**: English and German (user interface, messages and instructions); defaults to the system language
+
+## Usage
+
+1. Enter the picture size (or pick a format) and adjust frame, texture, hanger and stand.
+   The ⟲ button next to a section heading restores its defaults.
+2. Check the parts in the 3D preview – one by one in print orientation, or tick
+   "Complete frame" to see the assembled frame.
+3. Click **Export STL files**, or choose a slicer at the bottom and click **Open in slicer**
+   (Ctrl+Shift+E) to export and load the STL files straight into it. A slicer that is not found
+   automatically can be chosen with "Other program…".
+4. Print the parts and assemble them as described in `instructions.txt`.
 
 ## Tool-free design
 
