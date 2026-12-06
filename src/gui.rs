@@ -77,9 +77,9 @@ impl Default for App {
             job: None,
             gen_ms: 0.0,
             selected: 0,
-            yaw: 0.5,
-            pitch: 0.9,
-            zoom: 1.0,
+            yaw: VIEW_DEFAULT.0,
+            pitch: VIEW_DEFAULT.1,
+            zoom: VIEW_DEFAULT.2,
             show_assembly: false,
             preview_tex: None,
             swatch: None,
@@ -90,6 +90,9 @@ impl Default for App {
         }
     }
 }
+
+/// Initial camera of the 3D preview: yaw, pitch, zoom
+const VIEW_DEFAULT: (f32, f32, f32) = (0.5, 0.9, 1.0);
 
 /// Menu commands
 #[derive(Clone, Copy, PartialEq)]
@@ -267,7 +270,12 @@ impl App {
                 Some(f)
             }
             Err(e) => {
-                self.status = tr!(l, format!("Export failed: {e}"), format!("Export fehlgeschlagen: {e}"));
+                let dir = &self.output_dir;
+                self.status = tr!(
+                    l,
+                    format!("Export to {dir} failed: {e}"),
+                    format!("Export nach {dir} fehlgeschlagen: {e}")
+                );
                 None
             }
         }
@@ -771,9 +779,12 @@ impl App {
 
     fn preview(&mut self, ui: &mut egui::Ui, items: &[(&Mesh, [u8; 3])], show_bed: bool) {
         let size = ui.available_size();
-        let (resp, painter) = ui.allocate_painter(size, Sense::drag());
+        let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
         let rect = resp.rect;
         painter.rect_filled(rect, 4.0, Color32::from_rgb(38, 41, 46));
+        if resp.double_clicked() {
+            (self.yaw, self.pitch, self.zoom) = VIEW_DEFAULT;
+        }
         if resp.dragged() {
             let d = resp.drag_delta();
             self.yaw -= d.x * 0.01;
@@ -943,20 +954,43 @@ impl App {
                 if show_bed {
                     tr!(
                         self.p.language,
-                        format!("Drag: rotate   Scroll: zoom   (part shown in print orientation, generated in {ms:.0} ms)"),
-                        format!("Ziehen: drehen   Mausrad: zoomen   (Teil in Druckposition, erzeugt in {ms:.0} ms)")
+                        format!("Drag: rotate   Scroll: zoom   Double-click: reset   (part shown in print orientation, generated in {ms:.0} ms)"),
+                        format!("Ziehen: drehen   Mausrad: zoomen   Doppelklick: zurücksetzen   (Teil in Druckposition, erzeugt in {ms:.0} ms)")
                     )
                 } else {
                     tr!(
                         self.p.language,
-                        format!("Drag: rotate   Scroll: zoom   (assembled frame, front facing up, generated in {ms:.0} ms)"),
-                        format!("Ziehen: drehen   Mausrad: zoomen   (zusammengebauter Rahmen, Sichtseite oben, erzeugt in {ms:.0} ms)")
+                        format!("Drag: rotate   Scroll: zoom   Double-click: reset   (assembled frame, front facing up, generated in {ms:.0} ms)"),
+                        format!("Ziehen: drehen   Mausrad: zoomen   Doppelklick: zurücksetzen   (zusammengebauter Rahmen, Sichtseite oben, erzeugt in {ms:.0} ms)")
                     )
                 }
             },
             egui::FontId::proportional(12.0),
             Color32::GRAY,
         );
+        // reset the camera: button in the top right corner or double click
+        let l = self.p.language;
+        let moved = (self.yaw, self.pitch, self.zoom) != VIEW_DEFAULT;
+        let corner = egui::Rect::from_min_max(rect.left_top() + Vec2::splat(8.0), rect.right_top() + Vec2::new(-8.0, 30.0));
+        let reset = ui
+            .scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(corner)
+                    .layout(egui::Layout::right_to_left(egui::Align::Min)),
+                |ui| {
+                    ui.add_enabled(moved, egui::Button::new(tr!(l, "⟲ Reset view", "⟲ Ansicht zurücksetzen")))
+                        .on_hover_text(tr!(
+                            l,
+                            "Restore the initial rotation and zoom (or double-click the view)",
+                            "Ursprüngliche Drehung und Zoom wiederherstellen (oder Doppelklick in die Ansicht)"
+                        ))
+                        .clicked()
+                },
+            )
+            .inner;
+        if reset {
+            (self.yaw, self.pitch, self.zoom) = VIEW_DEFAULT;
+        }
     }
 }
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- "Reset view" button in the top right corner of the 3D preview (or double-click the view) restores the initial rotation and zoom.
+
+### Changed
+- A failed export names the output folder in the error message.
+
 ## [0.4.0] – 2026-12-06
 
 ### Added

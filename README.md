@@ -33,7 +33,7 @@ The frame assembles **without tools and without glue**.
 - **Automatic splitting**: if the frame is larger than the print bed it is split (long pieces may
   be placed diagonally on the bed); optionally the frame is always split into (at least) 4 pieces: dovetails at the side centres or four mitred bars
 - **Printer presets** for all Prusa and Bambu Lab printers (bed size can also be entered manually)
-- 3D preview (z-buffer renderer) of each part in print orientation, or of the complete assembled frame including the stand (checkbox "Complete frame")
+- 3D preview (z-buffer renderer) of each part in print orientation, or of the complete assembled frame including the stand (checkbox "Complete frame"); "Reset view" (or a double-click) restores the initial camera
 - Exports all STL files plus assembly instructions and the configuration
 - **Open in slicer**: exports and opens the STL files directly in PrusaSlicer, OrcaSlicer, Bambu Studio, UltiMaker Cura or SuperSlicer (found automatically, also as Flatpak) or any other chosen program
 - **Reset buttons** (⟲) next to each settings section restore its defaults
