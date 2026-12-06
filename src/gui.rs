@@ -543,6 +543,35 @@ impl App {
                     }
                 });
             ui.end_row();
+            if p.hanger != Hanger::None {
+                ui.label(tr!(l, "Position", "Position")).on_hover_text(tr!(
+                    l,
+                    "Rail(s) with a hanger: on the short side the frame hangs in portrait, \
+                     on the long side in landscape; with both it can be hung either way",
+                    "Leiste(n) mit Aufhängung: an der Querseite hängt der Rahmen hoch, \
+                     an der Längsseite quer; mit beiden lässt er sich wahlweise aufhängen"
+                ));
+                egui::ComboBox::from_id_salt("hanger_sides")
+                    .selected_text(p.hanger_sides.name(l))
+                    .show_ui(ui, |ui| {
+                        for f in HangerSides::ALL {
+                            ui.selectable_value(&mut p.hanger_sides, f, f.name(l));
+                        }
+                    });
+                ui.end_row();
+                ui.label(tr!(l, "Number per rail", "Anzahl pro Leiste")).on_hover_text(tr!(
+                    l,
+                    "One hanger in the middle or two (more stable, for wide frames). \
+                     A rail that is split in the middle always gets two.",
+                    "Eine Aufhängung in der Mitte oder zwei (stabiler, für breite Rahmen). \
+                     Eine in der Mitte geteilte Leiste erhält immer zwei."
+                ));
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut p.hanger_count, 1, "1");
+                    ui.selectable_value(&mut p.hanger_count, 2, "2");
+                });
+                ui.end_row();
+            }
             ui.label(tr!(l, "Stand", "Standfuss"));
             egui::ComboBox::from_id_salt("stand")
                 .selected_text(p.stand.name(l))

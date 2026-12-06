@@ -108,6 +108,32 @@ impl Hanger {
     }
 }
 
+/// Which rails get a hanger: the short side (frame hangs in portrait), the
+/// long side (landscape) or both (can be hung either way).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum HangerSides {
+    Short,
+    Long,
+    Both,
+}
+
+impl HangerSides {
+    pub const ALL: [HangerSides; 3] = [HangerSides::Short, HangerSides::Long, HangerSides::Both];
+    pub fn name(self, l: Language) -> &'static str {
+        match self {
+            HangerSides::Short => tr!(l, "Short side (hangs portrait)", "Querseite (hängt hoch)"),
+            HangerSides::Long => tr!(l, "Long side (hangs landscape)", "Längsseite (hängt quer)"),
+            HangerSides::Both => tr!(l, "Long and short side", "Längs- und Querseite"),
+        }
+    }
+    pub fn short(self) -> bool {
+        self != HangerSides::Long
+    }
+    pub fn long(self) -> bool {
+        self != HangerSides::Short
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Stand {
     None,
@@ -298,6 +324,10 @@ pub struct Params {
 
     // Hanging / stand
     pub hanger: Hanger,
+    /// hangers per rail (1 or 2)
+    pub hanger_count: u32,
+    /// rails that get a hanger
+    pub hanger_sides: HangerSides,
     pub stand: Stand,
     pub tilt: f64,
 
@@ -347,6 +377,8 @@ impl Default for Params {
             inner_chamfer: 1.0,
             back_panel_thickness: 2.4,
             hanger: Hanger::Keyhole,
+            hanger_count: 1,
+            hanger_sides: HangerSides::Short,
             back_fix: BackFix::SnapTabs,
             texture: Texture::None,
             texture_depth: 0.6,
