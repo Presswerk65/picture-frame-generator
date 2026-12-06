@@ -21,7 +21,8 @@ The frame assembles **without tools and without glue**.
   - *Snap tabs* (default): spring tabs in the back panel click into pockets in the rebate wall –
     completely flush, no extra parts, no extra depth
 - **Hanger**: integrated keyhole or integrated sawtooth hanger, recessed into the rail on the
-  short side (hangs portrait), the long side (hangs landscape) or both (can be hung either way);
+  short side (hangs portrait), the long side (hangs landscape) or both at the same time (default:
+  the frame can be hung portrait or landscape);
   one hanger in the middle or two per rail
 - **Stand**: clip-on feet with adjustable tilt
 - **Joint type** for split frames:

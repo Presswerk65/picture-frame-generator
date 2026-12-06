@@ -544,20 +544,25 @@ impl App {
                 });
             ui.end_row();
             if p.hanger != Hanger::None {
-                ui.label(tr!(l, "Position", "Position")).on_hover_text(tr!(
+                ui.label(tr!(l, "Rails", "Leisten")).on_hover_text(tr!(
                     l,
-                    "Rail(s) with a hanger: on the short side the frame hangs in portrait, \
+                    "Rails with a hanger: on the short side the frame hangs in portrait, \
                      on the long side in landscape; with both it can be hung either way",
-                    "Leiste(n) mit Aufhängung: an der Querseite hängt der Rahmen hoch, \
-                     an der Längsseite quer; mit beiden lässt er sich wahlweise aufhängen"
+                    "Leisten mit Aufhängung: an der Querseite hängt der Rahmen hoch, \
+                     an der Längsseite quer; mit beiden lässt er sich wahlweise hoch oder quer aufhängen"
                 ));
-                egui::ComboBox::from_id_salt("hanger_sides")
-                    .selected_text(p.hanger_sides.name(l))
-                    .show_ui(ui, |ui| {
-                        for f in HangerSides::ALL {
-                            ui.selectable_value(&mut p.hanger_sides, f, f.name(l));
-                        }
-                    });
+                ui.horizontal(|ui| {
+                    let (mut short, mut long) = (p.hanger_sides.short(), p.hanger_sides.long());
+                    ui.checkbox(&mut short, tr!(l, "Short side (portrait)", "Querseite (hoch)"));
+                    ui.checkbox(&mut long, tr!(l, "Long side (landscape)", "Längsseite (quer)"));
+                    // at least one rail stays selected
+                    p.hanger_sides = match (short, long) {
+                        (true, true) => HangerSides::Both,
+                        (true, false) => HangerSides::Short,
+                        (false, true) => HangerSides::Long,
+                        (false, false) => p.hanger_sides,
+                    };
+                });
                 ui.end_row();
                 ui.label(tr!(l, "Number per rail", "Anzahl pro Leiste")).on_hover_text(tr!(
                     l,

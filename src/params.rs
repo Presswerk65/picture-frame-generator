@@ -118,14 +118,8 @@ pub enum HangerSides {
 }
 
 impl HangerSides {
+    #[cfg(test)]
     pub const ALL: [HangerSides; 3] = [HangerSides::Short, HangerSides::Long, HangerSides::Both];
-    pub fn name(self, l: Language) -> &'static str {
-        match self {
-            HangerSides::Short => tr!(l, "Short side (hangs portrait)", "Querseite (hängt hoch)"),
-            HangerSides::Long => tr!(l, "Long side (hangs landscape)", "Längsseite (hängt quer)"),
-            HangerSides::Both => tr!(l, "Long and short side", "Längs- und Querseite"),
-        }
-    }
     pub fn short(self) -> bool {
         self != HangerSides::Long
     }
@@ -378,7 +372,7 @@ impl Default for Params {
             back_panel_thickness: 2.4,
             hanger: Hanger::Keyhole,
             hanger_count: 1,
-            hanger_sides: HangerSides::Short,
+            hanger_sides: HangerSides::Both,
             back_fix: BackFix::SnapTabs,
             texture: Texture::None,
             texture_depth: 0.6,
