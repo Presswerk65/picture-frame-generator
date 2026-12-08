@@ -100,7 +100,7 @@ picture-frame-generator export --language german          # German messages and 
 |---|---|
 | `frame.stl` or `frame_piece_N.stl` | frame (split if necessary) |
 | `back_panel.stl` or `back_panel_piece_N.stl` | back panel |
-| `hidden_keys.stl` | spring keys (key joint only), printed wide side down |
+| `hidden_keys.stl` | spring keys (key joint only), printed wide side down; that side stays visible and is marked with a "T" (top) |
 | `dowel_pins.stl` | dowel pins (dowel joint only) |
 | `stand_legs.stl` / `stand_leg.stl` | stand legs (if selected; `stand_leg.stl` is printed twice if both do not fit on the bed) |
 | `instructions.txt` | printing and assembly instructions |

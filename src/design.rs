@@ -53,6 +53,9 @@ const KEY_DRAFT: f64 = 0.07;
 const KEY_PRELOAD: f64 = 0.25;
 /// width of the spring slot in each key head
 const KEY_SLOT: f64 = 1.0;
+/// "T" (top) debossed into the visible (wide) end of a key: depth and stroke width
+const KEY_MARK_DEPTH: f64 = 0.4;
+const KEY_MARK_STROKE: f64 = 0.8;
 
 
 /// Snap tabs in the back panel
@@ -677,6 +680,8 @@ fn keyhole(cx: f64, yb: f64, yt: f64, r: f64) -> Vec<P2> {
 /// flanks pulls both pieces towards the joint. Key and socket taper by
 /// `taper` per side over `depth` (narrow end first) and both ends are chamfered.
 /// z = 0 is the narrow end; with `flip` the wide end lies on the print bed.
+/// The wide end stays visible in the frame and is marked with a "T" (top),
+/// lying on its side across the neck, if the key is wide enough.
 fn key_mesh(j: &JointGeo, thickness: f64, depth: f64, taper: f64, flip: bool) -> Mesh {
     let (n0, h0, l0) = (j.neck / 2.0, j.head / 2.0 + j.clearance + KEY_PRELOAD, j.length);
     let w0 = KEY_SLOT / 2.0;
@@ -700,15 +705,60 @@ fn key_mesh(j: &JointGeo, thickness: f64, depth: f64, taper: f64, flip: bool) ->
         v.extend(slot.iter().map(|q| [-q[0], -q[1]]));
         v
     };
-    let zs = [0.0, KEY_CHAMFER, thickness - KEY_CHAMFER, thickness];
-    let at = |z: f64| if flip { ring(thickness - z) } else { ring(z) };
+    // "T" with its bar along the neck side and the stem across the neck
+    // (clear of the slots, which end before the neck)
+    let mark: Option<Vec<P2>> = {
+        let s = KEY_MARK_STROKE;
+        let n = n0 - taper * (1.0 - (thickness - KEY_MARK_DEPTH) / depth) - KEY_CHAMFER;
+        let (xb, xe) = (-n + 0.8, n - 0.8);
+        let half = (0.55 * l0).min(3.5);
+        let clear_of_slots = xb + s <= -w0 - 0.4 && ys - w0 >= s / 2.0 + 0.3;
+        (clear_of_slots && xe - xb >= 2.5 * s).then(|| {
+            rev(vec![
+                [xb, -half],
+                [xb + s, -half],
+                [xb + s, -s / 2.0],
+                [xe, -s / 2.0],
+                [xe, s / 2.0],
+                [xb + s, s / 2.0],
+                [xb + s, half],
+                [xb, half],
+            ])
+        })
+    };
+    // layer planes with z = 0 at the narrow end
+    let mut zs = vec![0.0, KEY_CHAMFER, thickness - KEY_CHAMFER, thickness];
+    if mark.is_some() {
+        zs.push(thickness - KEY_MARK_DEPTH);
+        zs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    }
+    let rings = |z: f64, zm: f64| -> Vec<Vec<P2>> {
+        let mut rs = vec![ring(z)];
+        if let (Some(m), true) = (&mark, zm > thickness - KEY_MARK_DEPTH) {
+            rs.push(m.clone());
+        }
+        rs
+    };
     let layers: Vec<Layer> = zs
         .windows(2)
-        .map(|w| Layer {
-            z0: w[0],
-            z1: w[1],
-            rings0: vec![at(w[0])],
-            rings1: vec![at(w[1])],
+        .map(|w| {
+            let zm = (w[0] + w[1]) / 2.0;
+            if flip {
+                let (z0, z1) = (thickness - w[1], thickness - w[0]);
+                Layer {
+                    z0,
+                    z1,
+                    rings0: rings(w[1], zm),
+                    rings1: rings(w[0], zm),
+                }
+            } else {
+                Layer {
+                    z0: w[0],
+                    z1: w[1],
+                    rings0: rings(w[0], zm),
+                    rings1: rings(w[1], zm),
+                }
+            }
         })
         .collect();
     build_mesh(&layers)
@@ -2547,8 +2597,8 @@ fn instructions(
                 format!(
                     "  {n}. Lay the frame pieces face down on a flat surface and push them together \
                      at the 45° mitres.\n\
-                     \x20 {}. Press the {n_keys} spring keys, narrow side first (the side that was on top \
-                     when printing), into the tapered recesses on the back that span the joints, until \
+                     \x20 {}. Press the {n_keys} spring keys, narrow side first (the side marked \"T\" stays \
+                     visible on top), into the tapered recesses on the back that span the joints, until \
                      they are flush. The slotted heads spring in, the key wedges in the recess and \
                      pulls the mitres tight. The keys are invisible from the front.\n",
                     n + 1
@@ -2556,8 +2606,8 @@ fn instructions(
                 format!(
                     "  {n}. Rahmenteile mit der Sichtseite nach unten auf eine ebene Fläche legen und \
                      an den 45°-Gehrungen zusammenschieben.\n\
-                     \x20 {}. Die {n_keys} federnden Steckkeile mit der schmalen Seite voran (beim Druck \
-                     oben) von hinten in die konischen Aussparungen über den Fugen drücken, bis sie \
+                     \x20 {}. Die {n_keys} federnden Steckkeile mit der schmalen Seite voran (die mit \
+                     „T“ markierte Seite bleibt sichtbar oben) von hinten in die konischen Aussparungen über den Fugen drücken, bis sie \
                      bündig sind. Die geschlitzten Köpfe federn ein, der Keil verspannt sich in der \
                      Aussparung und zieht die Gehrungen zusammen. Von vorne sind sie nicht sichtbar.\n",
                     n + 1
@@ -2902,6 +2952,9 @@ mod tests {
         let (klo, khi) = key.bbox();
         let socket_w = j.head + 2.0 * j.clearance;
         assert!(khi[0] - klo[0] > socket_w - 2.0 * 0.3 * (1.0 - 4.0 / 4.2));
+        // "T" mark debossed into the wide end
+        let mark_z = 4.0 - KEY_MARK_DEPTH;
+        assert!(key.vertices.iter().any(|v| (v[2] - mark_z).abs() < 1e-6));
         // spring slots: walls near the centre line inside both heads
         for sign in [1.0, -1.0] {
             assert!(key.vertices.iter().any(|v| v[0].abs() <= KEY_SLOT / 2.0 + 1e-6 && sign * v[1] > 3.0));
