@@ -93,17 +93,17 @@ impl Profile {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Hanger {
     None,
+    /// (older files may still name the removed sawtooth hanger)
+    #[serde(alias = "Sawtooth")]
     Keyhole,
-    Sawtooth,
 }
 
 impl Hanger {
-    pub const ALL: [Hanger; 3] = [Hanger::None, Hanger::Keyhole, Hanger::Sawtooth];
+    pub const ALL: [Hanger; 2] = [Hanger::None, Hanger::Keyhole];
     pub fn name(self, l: Language) -> &'static str {
         match self {
             Hanger::None => tr!(l, "None", "Keine"),
             Hanger::Keyhole => tr!(l, "Keyhole (integrated)", "Schlüsselloch (integriert)"),
-            Hanger::Sawtooth => tr!(l, "Sawtooth hanger (integrated)", "Zackenaufhänger (integriert)"),
         }
     }
 }
@@ -131,17 +131,17 @@ impl HangerSides {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Stand {
     None,
-    ClipOnFeet,
     /// two legs hooked into slots on the back of the side rails
+    /// (older files may still name the removed clip-on feet)
+    #[serde(alias = "ClipOnFeet")]
     BackLegs,
 }
 
 impl Stand {
-    pub const ALL: [Stand; 3] = [Stand::None, Stand::BackLegs, Stand::ClipOnFeet];
+    pub const ALL: [Stand; 2] = [Stand::None, Stand::BackLegs];
     pub fn name(self, l: Language) -> &'static str {
         match self {
             Stand::None => tr!(l, "No stand", "Kein Standfuss"),
-            Stand::ClipOnFeet => tr!(l, "Clip-on feet (bottom)", "Steckfüsse (unten aufgesteckt)"),
             Stand::BackLegs => tr!(l, "Stand legs (hooked in at the back)", "Stützbeine (hinten eingehängt)"),
         }
     }
@@ -460,6 +460,13 @@ pub const PRINTERS: [(&str, f64, f64); 21] = [
 #[cfg(test)]
 mod section_tests {
     use super::*;
+
+    #[test]
+    fn removed_options_load_from_old_files() {
+        let p: Params = serde_json::from_str(r#"{"hanger": "Sawtooth", "stand": "ClipOnFeet"}"#).unwrap();
+        assert_eq!(p.hanger, Hanger::Keyhole);
+        assert_eq!(p.stand, Stand::BackLegs);
+    }
 
     #[test]
     fn reset_sections_cover_all_settings() {

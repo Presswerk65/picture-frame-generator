@@ -19,15 +19,15 @@ The frame assembles **without tools and without glue**.
 - Optional **glass/acrylic pane** (checkbox, off by default) with adjustable thickness
 - **Back panel fixing** with snap tabs: spring tabs in the back panel click into pockets in the
   rebate wall – completely flush, no extra parts, no extra depth
-- **Hanger**: integrated keyhole or integrated sawtooth hanger, recessed into the rail on the
+- **Hanger**: integrated keyhole, recessed into the rail on the
   short side (hangs portrait), the long side (hangs landscape) or both at the same time (default:
   the frame can be hung portrait or landscape);
   one hanger in the middle or two per rail
-- **Stand**: stand legs hooked into the back of the side rails, or clip-on feet on the bottom rail – both with adjustable tilt
+- **Stand**: stand legs hooked into the back of the side rails, with adjustable tilt
 - **Joint type** for split frames:
   - *Dovetail*: pieces are joined at the centre of the sides (2 or 4 pieces)
   - *Hidden key, 45° mitre*: corners are mitred like a classic wooden frame and joined by
-    bow-tie keys pressed in from the back, invisible from the front (2, 4, 6 or 8 pieces)
+    springy bow-tie keys pressed in from the back, invisible from the front (2, 4, 6 or 8 pieces)
   - *Separate dowel pins, 45° mitre*: mitred corners joined by printed dowel pins inside the mitre
     faces, completely hidden and also aligning the pieces in depth (2, 4, 6 or 8 pieces)
 - **Automatic splitting**: if the frame is larger than the print bed it is split (long pieces may
@@ -58,12 +58,11 @@ The frame assembles **without tools and without glue**.
 | Frame | printed face down; rebate for glass, picture and back panel |
 | Frame pieces (dovetail) | dovetail joints pushed together vertically; glass and back panel also keep the pieces aligned |
 | Frame pieces (mitre, dowels) | 45° mitres; printed dowel pins sit in holes perpendicular to the mitre faces; the holes have a teardrop profile (45° roof) so they print without supports |
-| Frame pieces (mitre, key) | 45° mitres; a printed bow-tie key is pressed into a recess spanning the joint on the back and locks both pieces; the recess does not reach the front |
+| Frame pieces (mitre, key) | 45° mitres; a printed bow-tie key is pressed into a recess spanning the joint on the back and locks both pieces; the recess does not reach the front. Key and recess are tapered (about 4°), and the key heads are slotted and slightly wider than the recess: they spring in, wedge the key and press on the dovetail flanks, which pulls the mitres tight |
 | Back panel | sits flush in the rebate |
 | Snap tabs | a slot behind each panel edge forms a spring beam with a nub (45° lead-in on the picture side); press the panel in, release by pushing the beam inwards through the slot |
-| Hanger | keyhole or sawtooth slot built into the frame, with a pocket for the nail head |
+| Hanger | keyhole slot built into the frame, with a pocket for the nail head |
 | Stand legs | a hook on each leg drops into a slot in the back of a side rail; pushed down it locks, pushed up it comes off again (e.g. for hanging the frame) |
-| Clip-on feet | a foot with an angled slot is pushed onto the bottom rail |
 
 ## Print optimization
 
@@ -101,10 +100,9 @@ picture-frame-generator export --language german          # German messages and 
 |---|---|
 | `frame.stl` or `frame_piece_N.stl` | frame (split if necessary) |
 | `back_panel.stl` or `back_panel_piece_N.stl` | back panel |
-| `hidden_keys.stl` | bow-tie keys (key joint only) |
+| `hidden_keys.stl` | spring keys (key joint only), printed wide side down |
 | `dowel_pins.stl` | dowel pins (dowel joint only) |
 | `stand_legs.stl` / `stand_leg.stl` | stand legs (if selected; `stand_leg.stl` is printed twice if both do not fit on the bed) |
-| `stand_feet.stl` | clip-on feet (if selected) |
 | `instructions.txt` | printing and assembly instructions |
 | `config.json` | parameters used |
 

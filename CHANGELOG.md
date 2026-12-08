@@ -7,6 +7,11 @@
 
 ### Changed
 - A failed export names the output folder in the error message.
+- Hidden keys are now springy and tapered: the key and its recess taper by about 4°, and each key head has a slot so it springs in. The heads are slightly wider than the recess, so the key wedges in, presses on the dovetail flanks and pulls the mitres tight. The keys are exported wide side down; press them in narrow side first.
+
+### Removed
+- Sawtooth hanger: the integrated keyhole is the only hanger. Configuration files that still select the sawtooth hanger open with the keyhole.
+- Clip-on feet on the bottom rail: the stand legs hooked in at the back are the only stand. Configuration files that still select the clip-on feet open with the stand legs.
 
 ## [0.4.0] – 2026-12-06
 

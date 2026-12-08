@@ -7,7 +7,9 @@
 //!
 //! If the frame is split, the pieces are joined either by dovetails at the
 //! centre of the sides or by 45° mitres with hidden bow-tie keys that are
-//! pressed into recesses on the back.
+//! pressed into tapered recesses on the back. The keys are tapered as well
+//! and their heads are slotted, so they spring, wedge in the recess and pull
+//! the mitres together.
 
 use crate::extrude::{build_mesh, point_in_rings, Layer, P2};
 use crate::mesh::Mesh;
@@ -33,13 +35,6 @@ const KH_TRAVEL: f64 = 8.0;
 const KH_LIP: f64 = 1.2;
 const KH_POCKET: f64 = 2.6;
 
-/// Sawtooth hanger
-const ST_LIP: f64 = 1.6;
-const ST_POCKET: f64 = 3.0;
-const ST_OPENING_H: f64 = 11.0;
-const ST_TOOTH_H: f64 = 2.0;
-const ST_HEAD_ROOM: f64 = 3.5;
-
 /// Dowel pins
 const DOWEL_MAX_R: f64 = 2.0;
 const DOWEL_MIN_R: f64 = 1.25;
@@ -51,6 +46,13 @@ const DOWEL_CAP: f64 = 0.3;
 const KEY_MAX_DEPTH: f64 = 5.0;
 const KEY_FRONT_SKIN: f64 = 1.6;
 const KEY_CHAMFER: f64 = 0.3;
+/// taper of key and recess per side and mm of depth (about 4°)
+const KEY_DRAFT: f64 = 0.07;
+/// how much wider the key heads are than the recess (per side); the slotted
+/// heads spring in and press against the dovetail flanks
+const KEY_PRELOAD: f64 = 0.25;
+/// width of the spring slot in each key head
+const KEY_SLOT: f64 = 1.0;
 
 
 /// Snap tabs in the back panel
@@ -329,7 +331,9 @@ impl JointGeo {
     }
     /// Socket of the piece starting at the cut (inside → outside).
     fn socket_start(&self) -> Vec<P2> {
-        let c = self.clearance;
+        self.socket_start_c(self.clearance)
+    }
+    fn socket_start_c(&self, c: f64) -> Vec<P2> {
         vec![
             self.p(self.s_c - self.neck / 2.0 - c, 0.0),
             self.p(self.s_c - self.head / 2.0 - c, self.length + c),
@@ -357,7 +361,9 @@ impl JointGeo {
     }
     /// Key socket of the piece ending at the cut (outside → inside).
     fn socket_end(&self) -> Vec<P2> {
-        let c = self.clearance;
+        self.socket_end_c(self.clearance)
+    }
+    fn socket_end_c(&self, c: f64) -> Vec<P2> {
         vec![
             self.p(self.s_c + self.neck / 2.0 + c, 0.0),
             self.p(self.s_c + self.head / 2.0 + c, -self.length - c),
@@ -372,7 +378,8 @@ impl JointGeo {
 enum Edge {
     Plain,
     Dovetail,
-    KeySocket,
+    /// tapered key socket: offset of its walls (added to the clearance)
+    KeySocket(f64),
     /// dowel holes with the given half width
     Dowel(f64),
 }
@@ -400,7 +407,7 @@ fn piece_rings(
     match edge {
         Edge::Plain => {}
         Edge::Dovetail => ring.extend(jb.tab()),
-        Edge::KeySocket => ring.extend(jb.socket_end()),
+        Edge::KeySocket(off) => ring.extend(jb.socket_end_c(jb.clearance + off)),
         Edge::Dowel(hw) => ring.extend(jb.dowel_end(hw)),
     }
     match inner {
@@ -410,7 +417,8 @@ fn piece_rings(
     match edge {
         Edge::Plain => {}
         Edge::Dowel(hw) => ring.extend(ja.dowel_start(hw)),
-        _ => ring.extend(ja.socket_start()),
+        Edge::KeySocket(off) => ring.extend(ja.socket_start_c(ja.clearance + off)),
+        Edge::Dovetail => ring.extend(ja.socket_start()),
     }
     vec![ring]
 }
@@ -536,7 +544,6 @@ fn split_candidates(joint: Joint) -> Vec<Vec<Cut>> {
 #[derive(Clone, Copy, Debug)]
 enum HangerShape {
     Keyhole { cx: f64, yb: f64, yt: f64 },
-    Sawtooth { cx: f64, y0: f64, y1: f64, len: f64 },
 }
 
 /// A hanger in the rail on side `k` (1 = top rail, 0 = side rail, see `cut_dirs`).
@@ -577,7 +584,6 @@ impl HangerFeature {
     fn local_center(&self) -> P2 {
         match self.shape {
             HangerShape::Keyhole { cx, yb, yt } => [cx, (yb + yt) / 2.0],
-            HangerShape::Sawtooth { cx, y0, y1, .. } => [cx, (y0 + y1) / 2.0],
         }
     }
     fn center(&self) -> P2 {
@@ -587,19 +593,16 @@ impl HangerFeature {
     fn local_bottom(&self) -> f64 {
         match self.shape {
             HangerShape::Keyhole { yb, .. } => yb - KH_HEAD_R,
-            HangerShape::Sawtooth { y0, .. } => y0,
         }
     }
     fn half_width(&self) -> f64 {
         match self.shape {
             HangerShape::Keyhole { .. } => KH_HEAD_R,
-            HangerShape::Sawtooth { len, .. } => len / 2.0 + 2.5,
         }
     }
     fn depth(&self) -> f64 {
         match self.shape {
             HangerShape::Keyhole { .. } => KH_LIP + (KH_HEAD_R - KH_SHANK_R) + KH_POCKET,
-            HangerShape::Sawtooth { .. } => ST_LIP + ST_POCKET,
         }
     }
     fn z_planes(&self, d: f64) -> Vec<f64> {
@@ -613,7 +616,6 @@ impl HangerFeature {
                 }
                 v
             }
-            HangerShape::Sawtooth { .. } => vec![d - self.depth(), d - ST_LIP],
         }
     }
     /// Hole contour (CCW) at height z inside the layer whose mid height is zm.
@@ -633,26 +635,6 @@ impl HangerFeature {
                     KH_SHANK_R
                 };
                 keyhole(cx, yb, yt, r)
-            }
-            HangerShape::Sawtooth { cx, y0, y1, len } => {
-                if zm < d - ST_LIP {
-                    let hw = len / 2.0 + 2.5;
-                    let yt = y1 + ST_HEAD_ROOM;
-                    vec![[cx - hw, y0], [cx + hw, y0], [cx + hw, yt], [cx - hw, yt]]
-                } else {
-                    let (x0, x1) = (cx - len / 2.0, cx + len / 2.0);
-                    let n = ((len / 5.0).floor() as usize).max(2);
-                    let pitch = len / n as f64;
-                    let mut v = vec![[x0, y0], [x1, y0], [x1, y1 - ST_TOOTH_H]];
-                    for i in 0..n {
-                        v.push([x1 - (i as f64 + 0.5) * pitch, y1]);
-                        if i + 1 < n {
-                            v.push([x1 - (i + 1) as f64 * pitch, y1 - ST_TOOTH_H]);
-                        }
-                    }
-                    v.push([x0, y1 - ST_TOOTH_H]);
-                    v
-                }
             }
         };
         Some(
@@ -689,21 +671,47 @@ fn keyhole(cx: f64, yb: f64, yt: f64, r: f64) -> Vec<P2> {
 // Individual parts
 // ---------------------------------------------------------------------------
 
-/// Bow-tie key (double dovetail) with a small chamfer at the bottom edge.
-fn key_mesh(j: &JointGeo, thickness: f64) -> Mesh {
-    let shape = |inset: f64| -> Vec<P2> {
-        let (n, h, l) = (j.neck / 2.0 - inset, j.head / 2.0 - inset, j.length - inset);
-        vec![[h, -l], [n, 0.0], [h, l], [-h, l], [-n, 0.0], [-h, -l]]
+/// Spring key: bow-tie (double dovetail) with a slot in each head, so the
+/// heads spring in when the key is pressed into its socket. The heads are
+/// `KEY_PRELOAD` wider than the socket; the spring force on the dovetail
+/// flanks pulls both pieces towards the joint. Key and socket taper by
+/// `taper` per side over `depth` (narrow end first) and both ends are chamfered.
+/// z = 0 is the narrow end; with `flip` the wide end lies on the print bed.
+fn key_mesh(j: &JointGeo, thickness: f64, depth: f64, taper: f64, flip: bool) -> Mesh {
+    let (n0, h0, l0) = (j.neck / 2.0, j.head / 2.0 + j.clearance + KEY_PRELOAD, j.length);
+    let w0 = KEY_SLOT / 2.0;
+    // centre of the round end of the slots
+    let ys = (0.25 * l0).max(w0 + 0.8);
+    let ring = |z: f64| -> Vec<P2> {
+        let off = -taper * (1.0 - z / depth);
+        let ch = (KEY_CHAMFER - z).max(0.0) + (z - (thickness - KEY_CHAMFER)).max(0.0);
+        let (n, h, l, w) = (n0 + off - ch, h0 + off - ch, l0 + off - ch, w0 + ch);
+        // slot in the head at +y (from the end of the head towards the neck)
+        let arc = 6;
+        let mut slot = vec![[w, l], [w, ys]];
+        for i in 1..arc {
+            let t = -PI * i as f64 / arc as f64;
+            slot.push([w * t.cos(), ys + w * t.sin()]);
+        }
+        slot.extend([[-w, ys], [-w, l]]);
+        let mut v = vec![[h, -l], [n, 0.0], [h, l]];
+        v.extend(slot.iter().copied());
+        v.extend([[-h, l], [-n, 0.0], [-h, -l]]);
+        v.extend(slot.iter().map(|q| [-q[0], -q[1]]));
+        v
     };
-    build_mesh(&[
-        Layer {
-            z0: 0.0,
-            z1: KEY_CHAMFER,
-            rings0: vec![shape(KEY_CHAMFER)],
-            rings1: vec![shape(0.0)],
-        },
-        Layer::prism(KEY_CHAMFER, thickness, vec![shape(0.0)]),
-    ])
+    let zs = [0.0, KEY_CHAMFER, thickness - KEY_CHAMFER, thickness];
+    let at = |z: f64| if flip { ring(thickness - z) } else { ring(z) };
+    let layers: Vec<Layer> = zs
+        .windows(2)
+        .map(|w| Layer {
+            z0: w[0],
+            z1: w[1],
+            rings0: vec![at(w[0])],
+            rings1: vec![at(w[1])],
+        })
+        .collect();
+    build_mesh(&layers)
 }
 
 /// Dowel pin lying on its flat side, with the same teardrop profile as the holes.
@@ -782,51 +790,6 @@ fn leg_profile(y0: f64, bo: f64, depth: f64, tilt_deg: f64) -> Vec<Vec<P2>> {
     let behind = rect(-10_000.0, 10_000.0, 0.0, 10_000.0);
     let body = shoulder.union(&strut).union(&gusset).union(&pad).intersection(&behind);
     mp_to_rings(&body.union(&stem).union(&hook))
-}
-
-/// Height of the bottom of the frame slot above the table (side profile of a foot).
-fn foot_slot_height(frame_depth: f64, tilt_deg: f64) -> f64 {
-    let hw = frame_depth / 2.0 + 0.2;
-    (hw * tilt_deg.to_radians().sin() + 2.0).max(4.0)
-}
-
-/// Side profile of a clip-on foot (u = backwards, v = up).
-fn foot_profile(frame_depth: f64, tilt_deg: f64, frame_height: f64) -> Vec<Vec<P2>> {
-    use geo::{BooleanOps, Coord, LineString, MultiPolygon, Polygon};
-    let th = tilt_deg.to_radians();
-    let hw = frame_depth / 2.0 + 0.2;
-    let wt = 3.0;
-    let ds = 10.0;
-    let hb = foot_slot_height(frame_depth, tilt_deg);
-    let e = [th.sin(), th.cos()];
-    let n = [th.cos(), -th.sin()];
-    let rect = |a0: f64, a1: f64, b0: f64, b1: f64| -> Polygon<f64> {
-        let p = |a: f64, b: f64| Coord {
-            x: a * e[0] + b * n[0],
-            y: hb + a * e[1] + b * n[1],
-        };
-        Polygon::new(
-            LineString::from(vec![p(a0, b0), p(a0, b1), p(a1, b1), p(a1, b0), p(a0, b0)]),
-            vec![],
-        )
-    };
-    let axis_rect = |x0: f64, x1: f64, y0: f64, y1: f64| -> Polygon<f64> {
-        Polygon::new(
-            LineString::from(vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]),
-            vec![],
-        )
-    };
-    let u_front = -(hw + wt) * th.cos() - 12.0;
-    let u_back = (frame_height / 2.0 * th.sin() + 18.0).max(35.0);
-    let base = axis_rect(u_front, u_back, 0.0, hb);
-    let holder = rect(-2.0 * hb - 4.0, ds, -hw - wt, hw + wt);
-    let slot = rect(0.0, ds + 30.0, -hw, hw);
-    let body = MultiPolygon::new(vec![base]).union(&MultiPolygon::new(vec![holder]));
-    let body = body.intersection(&MultiPolygon::new(vec![axis_rect(
-        -1000.0, 1000.0, 0.0, 1000.0,
-    )]));
-    let body = body.difference(&MultiPolygon::new(vec![slot]));
-    mp_to_rings(&body)
 }
 
 // ---------------------------------------------------------------------------
@@ -1169,7 +1132,6 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     let hanger_depth = match p.hanger {
         Hanger::None => 0.0,
         Hanger::Keyhole => KH_LIP + (KH_HEAD_R - KH_SHANK_R) + KH_POCKET + 1.2,
-        Hanger::Sawtooth => ST_LIP + ST_POCKET + 1.2,
     };
     let hanger_depth = if hanger_depth > 0.0 && p.texture != Texture::None {
         hanger_depth + p.texture_depth.clamp(0.1, 2.0)
@@ -1269,6 +1231,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         key_depth = (m.depth - key_skin).min(KEY_MAX_DEPTH);
     }
     let key_z = m.depth - key_depth;
+    let key_taper = KEY_DRAFT * key_depth;
     if p.joint == Joint::HiddenKey && key_depth < 2.5 {
         return Err(tr!(
             l,
@@ -1461,7 +1424,9 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     let edge_type = |z: f64, zm: f64| -> Edge {
         match p.joint {
             Joint::Dovetail => Edge::Dovetail,
-            Joint::HiddenKey if zm > key_z => Edge::KeySocket,
+            Joint::HiddenKey if zm > key_z => {
+                Edge::KeySocket(-key_taper * (1.0 - (z - key_z) / key_depth))
+            }
             Joint::Dowel if zm > dowel_z0 && zm < dowel_z1 => Edge::Dowel(dowel_hw(z) + dowel_clear),
             _ => Edge::Plain,
         }
@@ -1535,29 +1500,6 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     }
     let axis_cut = |k: usize| cuts.contains(&Cut::Axis(k));
 
-    // ---------------- Feet (position) ----------------
-    let foot_width;
-    let mut foot_x: Vec<f64> = Vec::new();
-    if p.stand == Stand::ClipOnFeet {
-        let corner = match outer {
-            Outline::Rect | Outline::Ellipse => 0.0,
-            Outline::Rounded(r) => r,
-            Outline::Octagon(c) => c,
-        };
-        let fw = 20.0;
-        let fx = ao - corner - fw / 2.0 - 4.0;
-        if matches!(outer, Outline::Ellipse) || fx < fw / 2.0 + 15.0 {
-            foot_width = 30.0;
-            foot_x.push(0.0);
-        } else {
-            foot_width = fw;
-            foot_x.push(-fx);
-            foot_x.push(fx);
-        }
-    } else {
-        foot_width = 0.0;
-    }
-
     // ---------------- Hanger (position) ----------------
     let mut hangers: Vec<HangerFeature> = Vec::new();
     if p.hanger != Hanger::None {
@@ -1605,13 +1547,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
                 .filter(|(c, _)| **c == Cut::Axis(k))
                 .map(|(_, j)| (j.head / 2.0).hypot(j.length) + j.clearance)
                 .fold(0.0, f64::max);
-            let (hw, height) = match p.hanger {
-                Hanger::Keyhole => (KH_HEAD_R, KH_TRAVEL + 2.0 * KH_HEAD_R),
-                _ => {
-                    let len = if two { (half * 0.3).min(30.0) } else { (half * 0.6).min(50.0) };
-                    (len / 2.0 + 2.5, ST_OPENING_H + ST_HEAD_ROOM)
-                }
-            };
+            let (hw, height) = (KH_HEAD_R, KH_TRAVEL + 2.0 * KH_HEAD_R);
             // two hangers at half the rail length; on curved rails (oval) they
             // move closer together until they fit
             let spreads: &[f64] = if two {
@@ -1635,21 +1571,10 @@ pub fn generate(p: &Params) -> Result<Design, String> {
                     return None;
                 }
                 let yc = (y_in + y_out) / 2.0;
-                let shape = match p.hanger {
-                    Hanger::Keyhole => HangerShape::Keyhole {
-                        cx,
-                        yb: yc - KH_TRAVEL / 2.0,
-                        yt: yc + KH_TRAVEL / 2.0,
-                    },
-                    _ => {
-                        let y0 = yc - height / 2.0;
-                        HangerShape::Sawtooth {
-                            cx,
-                            y0,
-                            y1: y0 + ST_OPENING_H,
-                            len: 2.0 * (hw - 2.5),
-                        }
-                    }
+                let shape = HangerShape::Keyhole {
+                    cx,
+                    yb: yc - KH_TRAVEL / 2.0,
+                    yt: yc + KH_TRAVEL / 2.0,
                 };
                 Some(HangerFeature { shape, k })
             };
@@ -1896,8 +1821,6 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         &blocked_axis,
         &blocked_circles,
         &near_hangers,
-        &foot_x,
-        foot_width,
         &side_blocks,
         reach,
         short,
@@ -1910,13 +1833,13 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         let msg = tr!(
             l,
             format!(
-                "{missing} back panel fastener(s) omitted for lack of space (joints, hanger, feet); \
+                "{missing} back panel fastener(s) omitted for lack of space (joints, hanger, stand); \
                  {} remain on {sides} sides.",
                 anchors.len()
             ),
             format!(
                 "{missing} Rückwandbefestigung(en) aus Platzgründen weggelassen (Verbindungen, \
-                 Aufhängung, Füsse); {} verbleiben auf {sides} Seiten.",
+                 Aufhängung, Standfuss); {} verbleiben auf {sides} Seiten.",
                 anchors.len()
             )
         );
@@ -2152,14 +2075,15 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         let mut plate = Mesh::default();
         let mut x = 0.0;
         for j in &joints {
-            let key = key_mesh(j, thickness);
-            let mut placed = key.clone();
+            let key = key_mesh(j, thickness, key_depth, key_taper, true);
+            let mut placed = key_mesh(j, thickness, key_depth, key_taper, false);
             placed.rotate_z(j.u[1].atan2(j.u[0]).to_degrees());
             let c = j.center();
             placed.translate([c[0], c[1], key_z]);
             assembly.push((placed, CONNECTOR));
-            plate.append(&key, [x + j.head / 2.0, 0.0, 0.0]);
-            x += j.head + 4.0;
+            let w = j.head + 2.0 * (j.clearance + KEY_PRELOAD);
+            plate.append(&key, [x + w / 2.0, 0.0, 0.0]);
+            x += w + 4.0;
         }
         plate.center_on_bed();
         parts.push(Part {
@@ -2268,45 +2192,6 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         }
     }
 
-    // ---------------- Feet ----------------
-    if !foot_x.is_empty() {
-        let rings = foot_profile(m.depth, p.tilt.clamp(0.0, 35.0), 2.0 * m.bo);
-        let foot = build_mesh(&[Layer::prism(0.0, foot_width, rings)]);
-        // assembly: profile (u backwards, v up) -> frame (slot axis = +y, across = +z)
-        {
-            let tilt = p.tilt.clamp(0.0, 35.0);
-            let th = tilt.to_radians();
-            let hb = foot_slot_height(m.depth, tilt);
-            let (e, n) = ([th.sin(), th.cos()], [th.cos(), -th.sin()]);
-            for &fx in &foot_x {
-                let mut f = foot.clone();
-                for v in &mut f.vertices {
-                    let (du, dv) = (v[0], v[1] - hb);
-                    let a = du * e[0] + dv * e[1];
-                    let b = du * n[0] + dv * n[1];
-                    // x mirrored to keep the orientation of the triangles
-                    *v = [fx - (v[2] - foot_width / 2.0), -m.bo + a, m.depth / 2.0 + b];
-                }
-                assembly.push((f, HARDWARE));
-            }
-        }
-        let (lo, hi) = foot.bbox();
-        let mut plate = Mesh::default();
-        for i in 0..foot_x.len() {
-            plate.append(&foot, [0.0, i as f64 * (hi[1] - lo[1] + 6.0), 0.0]);
-        }
-        plate.center_on_bed();
-        parts.push(Part {
-            name: tr!(
-                l,
-                format!("Stand feet ({} pcs)", foot_x.len()),
-                format!("Standfüsse ({} Stück)", foot_x.len())
-            ),
-            file: "stand_feet.stl".into(),
-            mesh: plate,
-        });
-    }
-
     // Self check: all meshes must be closed
     for part in &parts {
         let open = part.mesh.open_edges();
@@ -2352,7 +2237,6 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         if p.joint == Joint::HiddenKey { cuts.len() } else { 0 },
         n_dowels,
         &hangers,
-        foot_x.len(),
         n_legs,
     );
 
@@ -2388,8 +2272,6 @@ fn anchor_positions(
     blocked_axis: &[Option<f64>; 4],
     blocked_circles: &[(P2, f64)],
     hangers: &[HangerFeature],
-    foot_x: &[f64],
-    foot_width: f64,
     side_blocks: &[(f64, f64)],
     reach: f64,
     short: f64,
@@ -2428,12 +2310,6 @@ fn anchor_positions(
             let c = c[0] * t[0] + c[1] * t[1];
             let w = h.half_width() + 3.0;
             blocked.push((c - w, c + w));
-        }
-        if k == 3 {
-            for &fx in foot_x {
-                let w = foot_width / 2.0 + 4.0;
-                blocked.push((fx - w, fx + w));
-            }
         }
         // slots of the stand legs in the side rails (s = y on side 0, -y on side 2)
         for &(y0, y1) in side_blocks {
@@ -2529,7 +2405,6 @@ fn instructions(
     n_keys: usize,
     n_dowels: usize,
     hangers: &[HangerFeature],
-    feet: usize,
     legs: usize,
 ) -> String {
     let l = p.language;
@@ -2624,8 +2499,10 @@ fn instructions(
     if n_keys > 0 {
         s += tr!(
             l,
-            "  * Hidden keys: 100 % infill for maximum strength.\n",
-            "  * Steckkeile: 100 % Infill für maximale Festigkeit.\n"
+            "  * Hidden keys: 100 % infill for maximum strength; print them as exported (wide side \
+             on the bed). PETG springs better than PLA.\n",
+            "  * Steckkeile: 100 % Infill für maximale Festigkeit; so drucken wie exportiert (breite \
+             Seite auf dem Druckbett). PETG federt besser als PLA.\n"
         );
     }
     if n_dowels > 0 {
@@ -2670,17 +2547,19 @@ fn instructions(
                 format!(
                     "  {n}. Lay the frame pieces face down on a flat surface and push them together \
                      at the 45° mitres.\n\
-                     \x20 {}. Press the {n_keys} bow-tie keys (chamfered side down) into the recesses on \
-                     the back that span the joints, until they are flush. The keys are invisible \
-                     from the front.\n",
+                     \x20 {}. Press the {n_keys} spring keys, narrow side first (the side that was on top \
+                     when printing), into the tapered recesses on the back that span the joints, until \
+                     they are flush. The slotted heads spring in, the key wedges in the recess and \
+                     pulls the mitres tight. The keys are invisible from the front.\n",
                     n + 1
                 ),
                 format!(
                     "  {n}. Rahmenteile mit der Sichtseite nach unten auf eine ebene Fläche legen und \
                      an den 45°-Gehrungen zusammenschieben.\n\
-                     \x20 {}. Die {n_keys} Steckkeile (angefaste Seite nach unten) von hinten in die \
-                     Aussparungen über den Fugen drücken, bis sie bündig sind. Von vorne sind sie \
-                     nicht sichtbar.\n",
+                     \x20 {}. Die {n_keys} federnden Steckkeile mit der schmalen Seite voran (beim Druck \
+                     oben) von hinten in die konischen Aussparungen über den Fugen drücken, bis sie \
+                     bündig sind. Die geschlitzten Köpfe federn ein, der Keil verspannt sich in der \
+                     Aussparung und zieht die Gehrungen zusammen. Von vorne sind sie nicht sichtbar.\n",
                     n + 1
                 )
             );
@@ -2752,14 +2631,6 @@ fn instructions(
                  ca. 4 mm aus der Wand stehen lassen, in die runde Öffnung stecken \
                  und den Rahmen nach unten ziehen."
             ),
-            HangerShape::Sawtooth { .. } => tr!(
-                l,
-                "Leave a nail protruding about 4–5 mm from the wall, guide the opening \
-                 over it and let it rest in one of the teeth (pick a tooth to level the frame).",
-                "Nagel ca. 4–5 mm aus der Wand stehen lassen, den Rahmen mit der Öffnung \
-                 darüberführen und in einer Zacke einrasten lassen (über die Zackenwahl \
-                 lässt sich der Rahmen ausrichten)."
-            ),
         };
         s += &tr!(
             l,
@@ -2819,20 +2690,6 @@ fn instructions(
             );
         }
         n += 1;
-    }
-    if feet > 0 {
-        let tilt = p.tilt;
-        s += &tr!(
-            l,
-            format!(
-                "  {n}. Standing: push the {feet} stand foot/feet onto the bottom rail from below \
-                 (tilt {tilt:.0}°).\n"
-            ),
-            format!(
-                "  {n}. Aufstellen: {feet} Standfuss/-füsse von unten auf die untere Rahmenleiste \
-                 stecken (Neigung {tilt:.0}°).\n"
-            )
-        );
     }
     if legs > 0 {
         let tilt = p.tilt.clamp(5.0, 35.0);
@@ -2897,15 +2754,15 @@ mod tests {
     fn german() {
         let d = check(&Params {
             language: Language::German,
-            stand: Stand::ClipOnFeet,
+            stand: Stand::BackLegs,
             ..Params::default()
         });
         assert_eq!(d.parts[0].name, "Rahmen");
         assert!(d.instructions.contains("ZUSAMMENBAU"));
         assert!(d.info[0].starts_with("Aussenmass"));
-        // the clip-on feet are part of the assembly view (snap tabs: no other hardware)
-        let feet = d.assembly.iter().filter(|(_, c)| *c == HARDWARE).count();
-        assert_eq!(feet, 2);
+        // the stand legs are part of the assembly view (snap tabs: no other hardware)
+        let legs = d.assembly.iter().filter(|(_, c)| *c == HARDWARE).count();
+        assert_eq!(legs, 2);
     }
 
     #[test]
@@ -2940,7 +2797,8 @@ mod tests {
         };
         for (w, h) in [(100.0, 150.0), (150.0, 100.0), (130.0, 130.0)] {
             for shape in FrameShape::ALL {
-                for hanger in [Hanger::Keyhole, Hanger::Sawtooth] {
+                {
+                    let hanger = Hanger::Keyhole;
                     for sides in HangerSides::ALL {
                         for count in [1, 2] {
                             let p = Params {
@@ -2993,13 +2851,60 @@ mod tests {
                         picture_height: h,
                         shape,
                         joint,
-                        stand: Stand::ClipOnFeet,
+                        stand: Stand::BackLegs,
                         ..Params::default()
                     };
                     let d = check(&p);
                     assert!(frame_pieces(&d) > 1);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn spring_keys() {
+        let p = Params {
+            joint: Joint::HiddenKey,
+            always_split: true,
+            ..Params::default()
+        };
+        let d = check(&p);
+        let keys = d.parts.iter().find(|x| x.file == "hidden_keys.stl").unwrap();
+        assert_eq!(keys.mesh.open_edges(), 0);
+        // the key is printed wide side down: wider at the bottom than at the top
+        let width_at = |z: f64| {
+            let xs: Vec<f64> = keys
+                .mesh
+                .vertices
+                .iter()
+                .filter(|v| (v[2] - z).abs() < 1e-6)
+                .map(|v| v[1])
+                .collect();
+            xs.iter().fold(f64::NEG_INFINITY, |a, &b| a.max(b)) - xs.iter().fold(f64::INFINITY, |a, &b| a.min(b))
+        };
+        let (lo, hi) = keys.mesh.bbox();
+        assert!(width_at(lo[2] + KEY_CHAMFER) > width_at(hi[2] - KEY_CHAMFER) + 0.1);
+        // a key is wider than its socket (preload) and has two spring slots
+        let j = JointGeo {
+            o: [0.0, 0.0],
+            u: [1.0, 0.0],
+            t: [0.0, 1.0],
+            s_c: 0.0,
+            neck: 6.0,
+            head: 10.0,
+            length: 6.0,
+            clearance: 0.15,
+            pins: [0.0; 2],
+            n_pins: 0,
+        };
+        let key = key_mesh(&j, 4.0, 4.2, 0.3, false);
+        assert_eq!(key.open_edges(), 0);
+        let (klo, khi) = key.bbox();
+        let socket_w = j.head + 2.0 * j.clearance;
+        assert!(khi[0] - klo[0] > socket_w - 2.0 * 0.3 * (1.0 - 4.0 / 4.2));
+        // spring slots: walls near the centre line inside both heads
+        for sign in [1.0, -1.0] {
+            assert!(key.vertices.iter().any(|v| v[0].abs() <= KEY_SLOT / 2.0 + 1e-6 && sign * v[1] > 3.0));
         }
     }
 
