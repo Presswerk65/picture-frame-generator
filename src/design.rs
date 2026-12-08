@@ -100,12 +100,24 @@ pub const HARDWARE: [u8; 3] = [70, 74, 82];
 pub const CONNECTOR: [u8; 3] = [210, 70, 60];
 pub const PICTURE: [u8; 3] = [150, 200, 235];
 
+/// Key dimensions for the summary in the user interface (mm).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Summary {
+    /// outer width, height and depth
+    pub outer: [f64; 3],
+    /// visible window width and height
+    pub window: [f64; 2],
+    /// rebate width, height and depth
+    pub rebate: [f64; 3],
+}
+
 pub struct Design {
     pub parts: Vec<Part>,
     /// All parts in their assembled position (front facing up) with colours
     pub assembly: Vec<(Mesh, [u8; 3])>,
     pub warnings: Vec<String>,
     pub info: Vec<String>,
+    pub summary: Summary,
     pub instructions: String,
 }
 
@@ -2268,6 +2280,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         ),
     );
     let (ww, wh, rw, rh) = (2.0 * aw, 2.0 * bw, 2.0 * ar, 2.0 * br);
+    let summary = Summary { outer: [ow, oh, dp], window: [ww, wh], rebate: [rw, rh, rebate_depth] };
     info.insert(
         1,
         tr!(
@@ -2307,6 +2320,7 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         parts,
         warnings,
         info,
+        summary,
         instructions,
     })
 }

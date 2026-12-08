@@ -5,6 +5,8 @@ mod gui;
 mod mesh;
 mod params;
 mod slicer;
+mod theme;
+mod widgets;
 mod texture;
 
 use clap::{Parser, Subcommand};

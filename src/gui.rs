@@ -5,11 +5,16 @@ use crate::export;
 use crate::mesh::Mesh;
 use crate::params::*;
 use crate::slicer::{self, Slicer};
+use crate::theme::{self, CONTROL_H, R_CARD, R_CONTROL, R_PANEL, SP_L, SP_M, SP_S, SP_XS};
 use crate::tr;
-use eframe::egui::{self, Color32, Pos2, Sense, Stroke, Vec2};
+use crate::widgets::{self, Tone, icons, mm, row, row_caption};
+use eframe::egui::{
+    self, Align, Align2, Color32, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
+    TextureHandle, Vec2, pos2, vec2,
+};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver};
-use std::time::Instant;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
 
 pub fn run() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
@@ -22,13 +27,54 @@ pub fn run() -> eframe::Result<()> {
     eframe::run_native(
         "Picture Frame Generator",
         options,
-        Box::new(|_cc| Ok(Box::new(App::default()))),
+        Box::new(|cc| {
+            theme::install(&cc.egui_ctx);
+            Ok(Box::new(App::default()))
+        }),
     )
 }
 
 struct Job {
     params: Params,
     rx: Receiver<(Result<Design, String>, f64)>,
+    started: Instant,
+}
+
+/// Short feedback message shown in the corner for a few seconds.
+struct Toast {
+    text: String,
+    tone: Tone,
+    since: Instant,
+}
+
+/// Swatch thumbnails of all texture patterns for the texture picker. They
+/// depend on rotation, inversion and the image only (a swatch always shows
+/// three pattern repeats), so they are made once and kept.
+#[derive(Default)]
+struct Thumbs {
+    key: String,
+    tex: Vec<(Texture, Option<TextureHandle>)>,
+}
+
+impl Thumbs {
+    fn get(&mut self, ctx: &egui::Context, p: &Params, t: Texture) -> Option<TextureHandle> {
+        let key = format!("{}|{}|{}", p.texture_rotation, p.texture_invert, p.texture_image);
+        if key != self.key {
+            self.key = key;
+            self.tex.clear();
+        }
+        if let Some((_, h)) = self.tex.iter().find(|(x, _)| *x == t) {
+            return h.clone();
+        }
+        let n = 96;
+        let q = Params { texture: t, ..p.clone() };
+        let h = crate::texture::swatch(&q, n).map(|px| {
+            let img = egui::ColorImage::from_gray([n, n], &px);
+            ctx.load_texture(format!("thumb_{t:?}"), img, egui::TextureOptions::LINEAR)
+        });
+        self.tex.push((t, h.clone()));
+        h
+    }
 }
 
 struct App {
@@ -45,11 +91,14 @@ struct App {
     preview_tex: Option<egui::TextureHandle>,
     /// pattern swatch of the front texture (key of the parameters, texture)
     swatch: Option<(String, Option<egui::TextureHandle>)>,
+    thumbs: Thumbs,
     output_dir: String,
     /// slicers found on this computer and the one the files are opened in
     slicers: Vec<Slicer>,
     slicer: Option<Slicer>,
+    /// last status message (also shown as toast)
     status: String,
+    toast: Option<Toast>,
     /// file of the current configuration (None: not saved yet)
     config_path: Option<PathBuf>,
     /// configuration as last saved/opened, to detect unsaved changes
@@ -83,10 +132,12 @@ impl Default for App {
             show_assembly: false,
             preview_tex: None,
             swatch: None,
+            thumbs: Thumbs::default(),
             output_dir,
             slicer: slicers.first().cloned(),
             slicers,
             status: String::new(),
+            toast: None,
         }
     }
 }
@@ -116,6 +167,12 @@ impl App {
         a != self.saved
     }
 
+    /// Status message, also shown as a toast.
+    fn notify(&mut self, tone: Tone, text: String) {
+        self.toast = Some(Toast { text: text.clone(), tone, since: Instant::now() });
+        self.status = text;
+    }
+
     fn file_dialog(&self) -> rfd::FileDialog {
         let l = self.p.language;
         let mut d = rfd::FileDialog::new().add_filter(
@@ -140,7 +197,7 @@ impl App {
                 };
                 self.saved = self.p.clone();
                 self.config_path = None;
-                self.status = tr!(l, "New configuration.", "Neue Konfiguration.").into();
+                self.notify(Tone::Info, tr!(l, "New configuration.", "Neue Konfiguration.").into());
             }
             Cmd::Open => {
                 if let Some(path) = self.file_dialog().set_title(tr!(l, "Open configuration", "Konfiguration öffnen")).pick_file() {
@@ -214,15 +271,16 @@ impl App {
                 self.saved = self.p.clone();
                 self.config_path = Some(path.to_path_buf());
                 self.selected = 0;
-                self.status = tr!(l, format!("Opened {name}."), format!("{name} geöffnet."));
+                self.notify(Tone::Info, tr!(l, format!("Opened {name}."), format!("{name} geöffnet.")));
             }
-            Err(e) => {
-                self.status = tr!(
+            Err(e) => self.notify(
+                Tone::Error,
+                tr!(
                     l,
                     format!("Could not open {name}: {e}"),
                     format!("{name} konnte nicht geöffnet werden: {e}")
-                )
-            }
+                ),
+            ),
         }
     }
 
@@ -236,15 +294,16 @@ impl App {
             Ok(()) => {
                 self.saved = self.p.clone();
                 self.config_path = Some(path.to_path_buf());
-                self.status = tr!(l, format!("Saved to {name}."), format!("Gespeichert unter {name}."));
+                self.notify(Tone::Success, tr!(l, format!("Saved to {name}."), format!("Gespeichert unter {name}.")));
             }
-            Err(e) => {
-                self.status = tr!(
+            Err(e) => self.notify(
+                Tone::Error,
+                tr!(
                     l,
                     format!("Could not save {name}: {e}"),
                     format!("{name} konnte nicht gespeichert werden: {e}")
-                )
-            }
+                ),
+            ),
         }
     }
 
@@ -262,20 +321,22 @@ impl App {
         match export::export(d, &self.p, Path::new(&self.output_dir)) {
             Ok(f) => {
                 let (n, dir) = (f.len(), &self.output_dir);
-                self.status = tr!(
+                let msg = tr!(
                     l,
                     format!("{n} files written to {dir}."),
                     format!("{n} Dateien nach {dir} geschrieben.")
                 );
+                self.notify(Tone::Success, msg);
                 Some(f)
             }
             Err(e) => {
                 let dir = &self.output_dir;
-                self.status = tr!(
+                let msg = tr!(
                     l,
                     format!("Export to {dir} failed: {e}"),
                     format!("Export nach {dir} fehlgeschlagen: {e}")
                 );
+                self.notify(Tone::Error, msg);
                 None
             }
         }
@@ -285,12 +346,15 @@ impl App {
     fn open_in_slicer(&mut self) {
         let l = self.p.language;
         let Some(s) = self.slicer.clone() else {
-            self.status = tr!(
-                l,
-                "No slicer found – choose the slicer program first.",
-                "Kein Slicer gefunden – bitte zuerst das Slicer-Programm wählen."
-            )
-            .into();
+            self.notify(
+                Tone::Error,
+                tr!(
+                    l,
+                    "No slicer found – choose the slicer program first.",
+                    "Kein Slicer gefunden – bitte zuerst das Slicer-Programm wählen."
+                )
+                .into(),
+            );
             return;
         };
         let Some(files) = self.export() else { return };
@@ -299,18 +363,24 @@ impl App {
             .filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("stl")))
             .collect();
         let (n, name) = (stls.len(), &s.name);
-        self.status = match s.open(&stls) {
-            Ok(()) => tr!(
-                l,
-                format!("{n} STL files exported and opened in {name}."),
-                format!("{n} STL-Dateien exportiert und in {name} geöffnet.")
+        match s.open(&stls) {
+            Ok(()) => self.notify(
+                Tone::Success,
+                tr!(
+                    l,
+                    format!("{n} STL files exported and opened in {name}."),
+                    format!("{n} STL-Dateien exportiert und in {name} geöffnet.")
+                ),
             ),
-            Err(e) => tr!(
-                l,
-                format!("Files exported, but {name} could not be started: {e}"),
-                format!("Dateien exportiert, aber {name} konnte nicht gestartet werden: {e}")
+            Err(e) => self.notify(
+                Tone::Error,
+                tr!(
+                    l,
+                    format!("Files exported, but {name} could not be started: {e}"),
+                    format!("Dateien exportiert, aber {name} konnte nicht gestartet werden: {e}")
+                ),
             ),
-        };
+        }
     }
 
     fn menu_bar(&mut self, ctx: &egui::Context) {
@@ -341,7 +411,11 @@ impl App {
         });
 
         let ready = self.export_ready();
-        egui::TopBottomPanel::top("menu").show(ctx, |ui| {
+        let pal = theme::palette(ctx);
+        let frame = egui::Frame::new()
+            .fill(pal.bg)
+            .inner_margin(Margin { left: 8, right: 8, top: 3, bottom: 3 });
+        egui::TopBottomPanel::top("menu").frame(frame).show(ctx, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button(tr!(l, "File", "Datei"), |ui| {
                     let item = |ui: &mut egui::Ui, text: &str, sc: &KeyboardShortcut, c: Cmd, enabled: bool| {
@@ -368,6 +442,36 @@ impl App {
                     if picked.is_some() {
                         cmd = picked;
                     }
+                });
+
+                // unobtrusive settings on the right: theme and language
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let pref = ui.ctx().options(|o| o.theme_preference);
+                    let theme_icon = match pref {
+                        egui::ThemePreference::Dark => "🌙",
+                        egui::ThemePreference::Light => "☀",
+                        egui::ThemePreference::System => "◑",
+                    };
+                    ui.menu_button(RichText::new(theme_icon).color(pal.muted), |ui| {
+                        for (p, text) in [
+                            (egui::ThemePreference::System, tr!(l, "Follow system", "Wie System")),
+                            (egui::ThemePreference::Light, tr!(l, "Light", "Hell")),
+                            (egui::ThemePreference::Dark, tr!(l, "Dark", "Dunkel")),
+                        ] {
+                            if ui.selectable_label(pref == p, text).clicked() {
+                                ui.ctx().set_theme(p);
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(tr!(l, "Appearance", "Darstellung"));
+                    ui.menu_button(RichText::new(format!("🌐 {}", l.name())).color(pal.muted), |ui| {
+                        for lang in Language::ALL {
+                            ui.selectable_value(&mut self.p.language, lang, lang.name());
+                        }
+                    })
+                    .response
+                    .on_hover_text(tr!(l, "Language", "Sprache"));
                 });
             });
         });
@@ -402,130 +506,223 @@ fn printer_label(name: &'static str, l: Language) -> &'static str {
     }
 }
 
-/// Heading of a settings section with a button that resets the section to the defaults.
-fn section_heading(ui: &mut egui::Ui, p: &mut Params, section: Section, title: &str, l: Language) {
-    ui.horizontal(|ui| {
-        ui.heading(title);
-        let differs = {
-            let mut d = p.clone();
-            d.reset_section(section);
-            d != *p
-        };
-        let button = ui
-            .add_enabled(differs, egui::Button::new("⟲").small())
-            .on_hover_text(tr!(
-                l,
-                "Reset the settings of this section to the defaults",
-                "Einstellungen dieses Bereichs auf die Standardwerte zurücksetzen"
-            ));
-        if button.clicked() {
-            p.reset_section(section);
-        }
-    });
+/// Section with header, reset button (if it differs from the defaults) and body.
+fn section(ui: &mut egui::Ui, p: &mut Params, sec: Section, title: &str, body: impl FnOnce(&mut egui::Ui, &mut Params)) {
+    let l = p.language;
+    let modified = {
+        let mut d = p.clone();
+        d.reset_section(sec);
+        d != *p
+    };
+    let tip = tr!(
+        l,
+        "Reset the settings of this section to the defaults",
+        "Einstellungen dieses Bereichs auf die Standardwerte zurücksetzen"
+    );
+    let reset = widgets::section(ui, &format!("{sec:?}"), title, modified, tip, |ui| body(ui, p));
+    if reset {
+        p.reset_section(sec);
+    }
 }
 
-fn mm(ui: &mut egui::Ui, label: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, tip: &str) {
-    ui.label(label).on_hover_text(tip);
-    ui.add(
-        egui::DragValue::new(v)
-            .range(range)
-            .speed(0.1)
-            .max_decimals(2)
-            .suffix(" mm"),
-    )
-    .on_hover_text(tip);
-    ui.end_row();
+/// Length in mm without a needless ".0".
+fn fmt_mm(x: f64) -> String {
+    if (x - x.round()).abs() < 0.05 { format!("{x:.0}") } else { format!("{x:.1}") }
+}
+
+/// Paints a texture swatch (tinted like the wood of the preview) or a placeholder.
+fn paint_swatch(ui: &egui::Ui, rect: Rect, tex: Option<&TextureHandle>, t: Texture, radius: u8) {
+    let pal = theme::palette(ui.ctx());
+    let [r, g, b] = design::WOOD_A;
+    let wood = Color32::from_rgb(r, g, b);
+    match tex {
+        Some(h) => egui::Image::new(h).corner_radius(radius).tint(wood).paint_at(ui, rect),
+        None if t == Texture::None => {
+            // smooth surface: the flat shade of a swatch
+            ui.painter().rect_filled(rect, radius, theme::mix(Color32::BLACK, wood, 190.0 / 255.0));
+        }
+        None => {
+            // own image not chosen (or not readable)
+            ui.painter().rect(rect, radius, pal.field, Stroke::new(1.0_f32, pal.stroke_strong), StrokeKind::Inside);
+            let s = (rect.height() * 0.4).min(22.0);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "🖼", FontId::proportional(s), pal.muted);
+        }
+    }
+}
+
+/// Drop-down with swatch thumbnails for the front texture.
+fn texture_picker(ui: &mut egui::Ui, p: &mut Params, thumbs: &mut Thumbs) {
+    let l = p.language;
+    let pal = theme::palette(ui.ctx());
+    let ctx = ui.ctx().clone();
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
+    let popup_id = egui::Popup::default_response_id(&resp);
+    let open = egui::Popup::is_id_open(&ctx, popup_id);
+    let (fill, stroke) = if open || resp.has_focus() {
+        (pal.field, Stroke::new(1.5_f32, pal.accent_fg))
+    } else if resp.hovered() {
+        (pal.field_hover, Stroke::new(1.0_f32, pal.stroke_strong))
+    } else {
+        (pal.field, Stroke::new(1.0_f32, pal.stroke))
+    };
+    ui.painter().rect(rect, R_CONTROL, fill, stroke, StrokeKind::Inside);
+    let thumb_rect = Rect::from_min_size(rect.left_top() + vec2(5.0, 5.0), Vec2::splat(26.0));
+    let current = thumbs.get(&ctx, p, p.texture);
+    paint_swatch(ui, thumb_rect, current.as_ref(), p.texture, 3);
+    ui.painter().text(
+        pos2(thumb_rect.right() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        p.texture.name(l),
+        FontId::proportional(theme::TEXT_BODY),
+        pal.text,
+    );
+    widgets::chevron_down(ui.painter(), rect.right_center() - vec2(14.0, 0.0), pal.muted);
+    let resp = resp.on_hover_text(tr!(
+        l,
+        "Pattern pressed into the front (displacement map). The front lies on the \
+         print bed, so the texture only goes into the surface.",
+        "Muster, das in die Vorderseite eingeprägt wird (Displacement-Map). Die \
+         Vorderseite liegt auf dem Druckbett, deshalb geht die Textur nur nach innen."
+    ));
+
+    let mut picked = None;
+    egui::Popup::from_toggle_button_response(&resp)
+        .width(w.max(344.0))
+        .gap(4.0)
+        .frame(widgets::card_frame(&ctx))
+        .show(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            let (tw, sw) = (76.0, 64.0);
+            egui::Grid::new("texture_grid").spacing([6.0, 6.0]).show(ui, |ui| {
+                for (i, t) in Texture::ALL.into_iter().enumerate() {
+                    let (r, tr_) = ui.allocate_exact_size(vec2(tw, sw + 30.0), Sense::click());
+                    let sel = p.texture == t;
+                    if tr_.hovered() || sel {
+                        let bg = if sel { pal.accent_tint } else { pal.raised_hover };
+                        ui.painter().rect_filled(r, R_CARD, bg);
+                    }
+                    let sr = Rect::from_min_size(r.left_top() + vec2((tw - sw) / 2.0, 4.0), Vec2::splat(sw));
+                    let h = thumbs.get(&ctx, p, t);
+                    paint_swatch(ui, sr, h.as_ref(), t, R_CONTROL);
+                    if sel {
+                        ui.painter().rect_stroke(sr, R_CONTROL, Stroke::new(2.0_f32, pal.accent_fg), StrokeKind::Outside);
+                    }
+                    let name = t.name(l);
+                    let short = name.split(" (").next().unwrap_or(name).trim_end_matches('…');
+                    let galley = ui.painter().layout(
+                        short.to_string(),
+                        FontId::proportional(theme::TEXT_SMALL),
+                        if sel { pal.accent_fg } else { pal.text },
+                        tw - 4.0,
+                    );
+                    let gp = pos2(r.center().x - galley.size().x / 2.0, sr.bottom() + 4.0);
+                    ui.painter().galley(gp, galley, pal.text);
+                    widgets::focus_ring(ui, &tr_, R_CARD);
+                    tr_.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, sel, name));
+                    if tr_.on_hover_text(name).clicked() {
+                        picked = Some(t);
+                    }
+                    if i % 4 == 3 {
+                        ui.end_row();
+                    }
+                }
+            });
+        });
+    if let Some(t) = picked {
+        if t == Texture::Image && p.texture_image.is_empty() {
+            // choose the image right away; keep the old pattern if cancelled
+            if let Some(f) = rfd::FileDialog::new()
+                .add_filter(tr!(l, "Images", "Bilder"), &["png", "jpg", "jpeg"])
+                .pick_file()
+            {
+                p.texture_image = f.to_string_lossy().into_owned();
+                p.texture = t;
+            }
+        } else {
+            p.texture = t;
+        }
+    }
 }
 
 impl App {
     fn parameter_ui(&mut self, ui: &mut egui::Ui) {
         let l = self.p.language;
         let mut swatch = self.swatch.take();
+        let mut thumbs = std::mem::take(&mut self.thumbs);
         let p = &mut self.p;
 
-        ui.horizontal(|ui| {
-            ui.label("🌐");
-            for lang in Language::ALL {
-                ui.selectable_value(&mut p.language, lang, lang.name());
-            }
-        });
-        ui.separator();
-
-        section_heading(ui, p, Section::Picture, tr!(l, "Picture", "Bild"), l);
-        egui::Grid::new("picture").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label(tr!(l, "Format", "Format"));
-            egui::ComboBox::from_id_salt("format")
-                .selected_text(
-                    FORMATS
-                        .iter()
-                        .find(|f| {
-                            (f.1 == p.picture_width && f.2 == p.picture_height)
-                                || (f.2 == p.picture_width && f.1 == p.picture_height)
-                        })
-                        .map(|f| f.0)
-                        .unwrap_or(tr!(l, "Custom", "Benutzerdefiniert")),
-                )
-                .show_ui(ui, |ui| {
-                    for f in FORMATS {
-                        if ui.selectable_label(false, f.0).clicked() {
-                            let landscape = p.picture_width > p.picture_height;
-                            if landscape {
-                                p.picture_width = f.2;
-                                p.picture_height = f.1;
-                            } else {
-                                p.picture_width = f.1;
-                                p.picture_height = f.2;
+        section(ui, p, Section::Picture, tr!(l, "Picture", "Bild"), |ui, p| {
+            row(ui, tr!(l, "Format", "Format"), "", |ui| {
+                let w = ui.available_width() - CONTROL_H - ui.spacing().item_spacing.x;
+                egui::ComboBox::from_id_salt("format")
+                    .icon(widgets::combo_icon)
+                    .width(w)
+                    .selected_text(
+                        FORMATS
+                            .iter()
+                            .find(|f| {
+                                (f.1 == p.picture_width && f.2 == p.picture_height)
+                                    || (f.2 == p.picture_width && f.1 == p.picture_height)
+                            })
+                            .map(|f| f.0)
+                            .unwrap_or(tr!(l, "Custom", "Benutzerdefiniert")),
+                    )
+                    .show_ui(ui, |ui| {
+                        for f in FORMATS {
+                            let sel = (f.1 == p.picture_width && f.2 == p.picture_height)
+                                || (f.2 == p.picture_width && f.1 == p.picture_height);
+                            if ui.selectable_label(sel, f.0).clicked() {
+                                let landscape = p.picture_width > p.picture_height;
+                                if landscape {
+                                    p.picture_width = f.2;
+                                    p.picture_height = f.1;
+                                } else {
+                                    p.picture_width = f.1;
+                                    p.picture_height = f.2;
+                                }
                             }
                         }
-                    }
-                });
-            ui.end_row();
+                    });
+                if widgets::icon_button(ui, "⬌", tr!(l, "Swap portrait/landscape", "Hoch-/Querformat tauschen"), true).clicked() {
+                    std::mem::swap(&mut p.picture_width, &mut p.picture_height);
+                }
+            });
             mm(ui, tr!(l, "Width", "Breite"), &mut p.picture_width, 30.0..=1000.0, tr!(l, "Picture width (horizontal, as hung)", "Bildbreite (horizontal, wie aufgehängt)"));
             mm(ui, tr!(l, "Height", "Höhe"), &mut p.picture_height, 30.0..=1000.0, tr!(l, "Picture height (vertical, as hung)", "Bildhöhe (vertikal, wie aufgehängt)"));
-            ui.label("");
-            if ui.button(tr!(l, "⟲ Swap portrait/landscape", "⟲ Hoch-/Querformat tauschen")).clicked() {
-                std::mem::swap(&mut p.picture_width, &mut p.picture_height);
-            }
-            ui.end_row();
             mm(ui, tr!(l, "Picture thickness", "Bilddicke"), &mut p.picture_thickness, 0.0..=10.0, tr!(l, "Thickness of the photo/paper (incl. mat, if any)", "Dicke von Foto/Papier (evtl. inkl. Passepartout)"));
-            ui.label("");
-            ui.checkbox(&mut p.with_glass, tr!(l, "With glass/acrylic", "Mit Glas/Acryl"))
-                .on_hover_text(tr!(
-                    l,
-                    "Glass or acrylic pane in front of the picture (makes the rebate deeper)",
-                    "Glas- oder Acrylglasscheibe vor dem Bild (macht die Falz tiefer)"
-                ));
-            ui.end_row();
-            if p.with_glass {
-                mm(ui, tr!(l, "Glass/acrylic", "Glas/Acryl"), &mut p.glass_thickness, 0.0..=6.0, tr!(l, "Thickness of the glass or acrylic pane", "Dicke der Glas- oder Acrylglasscheibe"));
-            }
+            let glass_tip = tr!(
+                l,
+                "Glass or acrylic pane in front of the picture (makes the rebate deeper)",
+                "Glas- oder Acrylglasscheibe vor dem Bild (macht die Falz tiefer)"
+            );
+            row(ui, tr!(l, "Glass/acrylic", "Glas/Acryl"), glass_tip, |ui| {
+                ui.checkbox(&mut p.with_glass, "").on_hover_text(glass_tip);
+                if p.with_glass {
+                    widgets::num(ui, &mut p.glass_thickness, 0.0..=6.0, " mm", 0.1, tr!(l, "Thickness of the glass or acrylic pane", "Dicke der Glas- oder Acrylglasscheibe"));
+                }
+            });
             mm(ui, tr!(l, "Clearance", "Spiel ums Bild"), &mut p.picture_clearance, 0.0..=3.0, tr!(l, "Gap between picture edge and rebate (per side)", "Luft zwischen Bildkante und Falz (pro Seite)"));
         });
 
-        ui.add_space(8.0);
-        section_heading(ui, p, Section::Frame, tr!(l, "Frame", "Rahmen"), l);
-        egui::Grid::new("frame").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label(tr!(l, "Shape", "Form"));
-            egui::ComboBox::from_id_salt("shape")
-                .selected_text(p.shape.name(l))
-                .show_ui(ui, |ui| {
-                    for f in FrameShape::ALL {
-                        ui.selectable_value(&mut p.shape, f, f.name(l));
-                    }
-                });
-            ui.end_row();
+        widgets::divider(ui);
+        section(ui, p, Section::Frame, tr!(l, "Frame", "Rahmen"), |ui, p| {
+            let shapes: Vec<_> = FrameShape::ALL.iter().map(|&s| (s, icons::shape(s))).collect();
+            let opts: Vec<(FrameShape, &str, widgets::Icon)> =
+                shapes.iter().map(|(s, f)| (*s, s.name(l), f as widgets::Icon)).collect();
+            row_caption(ui, tr!(l, "Shape", "Form"), Some(p.shape.name(l)), "", |ui| {
+                widgets::tiles(ui, &mut p.shape, &opts);
+            });
             if p.shape == FrameShape::Rounded {
                 mm(ui, tr!(l, "Corner radius", "Eckradius"), &mut p.corner_radius, 1.0..=200.0, tr!(l, "Radius of the outer corners", "Radius der äusseren Ecken"));
             }
-            ui.label(tr!(l, "Profile", "Profil"));
-            egui::ComboBox::from_id_salt("profile")
-                .selected_text(p.profile.name(l))
-                .show_ui(ui, |ui| {
-                    for f in Profile::ALL {
-                        ui.selectable_value(&mut p.profile, f, f.name(l));
-                    }
-                });
-            ui.end_row();
+            let profiles: Vec<_> = Profile::ALL.iter().map(|&s| (s, icons::profile(s))).collect();
+            let opts: Vec<(Profile, &str, widgets::Icon)> =
+                profiles.iter().map(|(s, f)| (*s, s.name(l), f as widgets::Icon)).collect();
+            let profile_tip = tr!(l, "Profile of the front outer edge", "Profil der vorderen Aussenkante");
+            row_caption(ui, tr!(l, "Edge profile", "Kantenprofil"), Some(p.profile.name(l)), profile_tip, |ui| {
+                widgets::tiles(ui, &mut p.profile, &opts);
+            });
             if p.profile != Profile::Flat {
                 mm(ui, tr!(l, "Profile size", "Profilgrösse"), &mut p.profile_size, 0.5..=15.0, tr!(l, "Size of the chamfer or rounding on the front outer edge", "Grösse der Fase bzw. Rundung an der vorderen Aussenkante"));
             }
@@ -536,213 +733,202 @@ impl App {
             mm(ui, tr!(l, "Back panel", "Rückwand"), &mut p.back_panel_thickness, 1.2..=6.0, tr!(l, "Thickness of the printed back panel", "Dicke der gedruckten Rückwand"));
         });
 
-        ui.add_space(8.0);
-        section_heading(ui, p, Section::Texture, tr!(l, "Front texture", "Textur (Vorderseite)"), l);
-        egui::Grid::new("texture").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label(tr!(l, "Pattern", "Muster"));
-            egui::ComboBox::from_id_salt("texture")
-                .selected_text(p.texture.name(l))
-                .show_ui(ui, |ui| {
-                    for f in Texture::ALL {
-                        ui.selectable_value(&mut p.texture, f, f.name(l));
-                    }
-                })
-                .response
-                .on_hover_text(tr!(
-                    l,
-                    "Pattern pressed into the front (displacement map). The front lies on the \
-                     print bed, so the texture only goes into the surface.",
-                    "Muster, das in die Vorderseite eingeprägt wird (Displacement-Map). Die \
-                     Vorderseite liegt auf dem Druckbett, deshalb geht die Textur nur nach innen."
-                ));
-            ui.end_row();
-            if p.texture != Texture::None {
-                if p.texture == Texture::Image {
-                    ui.label(tr!(l, "Image", "Bild"));
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut p.texture_image).desired_width(170.0))
-                            .on_hover_text(tr!(
-                                l,
-                                "PNG or JPEG, grey scale: dark = deep, white = surface. Tiled.",
-                                "PNG oder JPEG, Graustufen: dunkel = tief, weiss = Oberfläche. Wird gekachelt."
-                            ));
-                        if ui.button("…").clicked() {
-                            if let Some(f) = rfd::FileDialog::new()
-                                .add_filter(tr!(l, "Images", "Bilder"), &["png", "jpg", "jpeg"])
-                                .pick_file()
-                            {
-                                p.texture_image = f.to_string_lossy().into_owned();
-                            }
-                        }
-                    });
-                    ui.end_row();
-                }
-                mm(ui, tr!(l, "Depth", "Tiefe"), &mut p.texture_depth, 0.1..=2.0, tr!(l, "How deep the texture is pressed into the front", "Wie tief die Textur in die Vorderseite eingeprägt wird"));
-                mm(ui, tr!(l, "Size", "Grösse"), &mut p.texture_scale, 0.5..=200.0, tr!(l, "Size of one pattern repeat (image: width of the image)", "Grösse einer Musterwiederholung (Bild: Breite des Bildes)"));
-                ui.label(tr!(l, "Rotation", "Drehung"));
-                ui.add(egui::Slider::new(&mut p.texture_rotation, -180.0..=180.0).suffix("°"));
-                ui.end_row();
-                mm(ui, tr!(l, "Margin", "Rand"), &mut p.texture_border, 0.0..=10.0, tr!(l, "Smooth margin along the edges (texture fades out)", "Glatter Rand entlang der Kanten (Textur läuft aus)"));
-                mm(ui, tr!(l, "Resolution", "Auflösung"), &mut p.texture_resolution, 0.15..=2.0, tr!(l, "Mesh spacing of the texture: smaller = finer, larger files", "Netzabstand der Textur: kleiner = feiner, grössere Dateien"));
-                ui.label("");
-                ui.checkbox(&mut p.texture_invert, tr!(l, "Invert", "Invertieren"))
-                    .on_hover_text(tr!(l, "Swap deep and flat parts", "Tiefe und flache Stellen vertauschen"));
-                ui.end_row();
-
-                // pattern swatch
-                let key = format!(
-                    "{:?}|{}|{}|{}|{}",
-                    p.texture, p.texture_scale, p.texture_rotation, p.texture_invert, p.texture_image
-                );
-                if swatch.as_ref().map(|s| &s.0) != Some(&key) {
-                    let n = 96;
-                    let tex = crate::texture::swatch(p, n).map(|px| {
-                        let img = egui::ColorImage::from_gray([n, n], &px);
-                        ui.ctx().load_texture("swatch", img, egui::TextureOptions::LINEAR)
-                    });
-                    swatch = Some((key, tex));
-                }
-                ui.label(tr!(l, "Preview", "Vorschau"));
-                match swatch.as_ref().and_then(|s| s.1.as_ref()) {
-                    Some(t) => {
-                        ui.add(egui::Image::new(t).fit_to_exact_size(Vec2::splat(96.0)));
-                    }
-                    None => {
-                        ui.label(tr!(l, "(no image)", "(kein Bild)"));
-                    }
-                }
-                ui.end_row();
+        widgets::divider(ui);
+        section(ui, p, Section::Texture, tr!(l, "Front texture", "Textur (Vorderseite)"), |ui, p| {
+            row(ui, tr!(l, "Pattern", "Muster"), "", |ui| texture_picker(ui, p, &mut thumbs));
+            if p.texture == Texture::None {
+                return;
             }
-        });
-
-        ui.add_space(8.0);
-        section_heading(ui, p, Section::Hanging, tr!(l, "Hanging & stand", "Aufhängung & Standfuss"), l);
-        egui::Grid::new("hang").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label(tr!(l, "Hanger", "Aufhängung"));
-            egui::ComboBox::from_id_salt("hanger")
-                .selected_text(p.hanger.name(l))
-                .show_ui(ui, |ui| {
-                    for f in Hanger::ALL {
-                        ui.selectable_value(&mut p.hanger, f, f.name(l));
+            if p.texture == Texture::Image {
+                row(ui, tr!(l, "Image", "Bild"), "", |ui| {
+                    let w = ui.available_width() - CONTROL_H - ui.spacing().item_spacing.x;
+                    ui.add(egui::TextEdit::singleline(&mut p.texture_image).desired_width(w))
+                        .on_hover_text(tr!(
+                            l,
+                            "PNG or JPEG, grey scale: dark = deep, white = surface. Tiled.",
+                            "PNG oder JPEG, Graustufen: dunkel = tief, weiss = Oberfläche. Wird gekachelt."
+                        ));
+                    if widgets::icon_button(ui, "🗁", tr!(l, "Choose image…", "Bild wählen…"), true).clicked() {
+                        if let Some(f) = rfd::FileDialog::new()
+                            .add_filter(tr!(l, "Images", "Bilder"), &["png", "jpg", "jpeg"])
+                            .pick_file()
+                        {
+                            p.texture_image = f.to_string_lossy().into_owned();
+                        }
                     }
                 });
-            ui.end_row();
+            }
+            // larger live preview of the pattern with the current settings
+            let key = format!(
+                "{:?}|{}|{}|{}|{}",
+                p.texture, p.texture_scale, p.texture_rotation, p.texture_invert, p.texture_image
+            );
+            if swatch.as_ref().map(|s| &s.0) != Some(&key) {
+                let n = 128;
+                let tex = crate::texture::swatch(p, n).map(|px| {
+                    let img = egui::ColorImage::from_gray([n, n], &px);
+                    ui.ctx().load_texture("swatch", img, egui::TextureOptions::LINEAR)
+                });
+                swatch = Some((key, tex));
+            }
+            let preview_tip = tr!(
+                l,
+                "Three pattern repeats with the current size, rotation and inversion",
+                "Drei Musterwiederholungen mit aktueller Grösse, Drehung und Invertierung"
+            );
+            row(ui, tr!(l, "Preview", "Vorschau"), preview_tip, |ui| {
+                let (r, resp) = ui.allocate_exact_size(Vec2::splat(104.0), Sense::hover());
+                paint_swatch(ui, r, swatch.as_ref().and_then(|s| s.1.as_ref()), p.texture, R_CARD);
+                resp.on_hover_text(preview_tip);
+            });
+            mm(ui, tr!(l, "Depth", "Tiefe"), &mut p.texture_depth, 0.1..=2.0, tr!(l, "How deep the texture is pressed into the front", "Wie tief die Textur in die Vorderseite eingeprägt wird"));
+            mm(ui, tr!(l, "Size", "Grösse"), &mut p.texture_scale, 0.5..=200.0, tr!(l, "Size of one pattern repeat (image: width of the image)", "Grösse einer Musterwiederholung (Bild: Breite des Bildes)"));
+            let rot_tip = tr!(l, "Rotation of the pattern", "Drehung des Musters");
+            row(ui, tr!(l, "Rotation", "Drehung"), rot_tip, |ui| {
+                widgets::slider_num(ui, &mut p.texture_rotation, -180.0..=180.0, "°", rot_tip);
+            });
+            mm(ui, tr!(l, "Margin", "Rand"), &mut p.texture_border, 0.0..=10.0, tr!(l, "Smooth margin along the edges (texture fades out)", "Glatter Rand entlang der Kanten (Textur läuft aus)"));
+            mm(ui, tr!(l, "Resolution", "Auflösung"), &mut p.texture_resolution, 0.15..=2.0, tr!(l, "Mesh spacing of the texture: smaller = finer, larger files", "Netzabstand der Textur: kleiner = feiner, grössere Dateien"));
+            let inv_tip = tr!(l, "Swap deep and flat parts", "Tiefe und flache Stellen vertauschen");
+            row(ui, "", "", |ui| {
+                ui.checkbox(&mut p.texture_invert, tr!(l, "Invert", "Invertieren")).on_hover_text(inv_tip);
+            });
+        });
+
+        widgets::divider(ui);
+        section(ui, p, Section::Hanging, tr!(l, "Hanging & stand", "Aufhängung & Standfuss"), |ui, p| {
+            let hangers: Vec<_> = Hanger::ALL.iter().map(|&s| (s, icons::hanger(s))).collect();
+            let opts: Vec<(Hanger, &str, widgets::Icon)> =
+                hangers.iter().map(|(s, f)| (*s, s.name(l), f as widgets::Icon)).collect();
+            row_caption(ui, tr!(l, "Hanger", "Aufhängung"), Some(p.hanger.name(l)), "", |ui| {
+                widgets::tiles(ui, &mut p.hanger, &opts);
+            });
             if p.hanger != Hanger::None {
-                ui.label(tr!(l, "Rails", "Leisten")).on_hover_text(tr!(
+                let rails_tip = tr!(
                     l,
                     "Rails with a hanger: on the short side the frame hangs in portrait, \
                      on the long side in landscape; with both it can be hung either way",
                     "Leisten mit Aufhängung: an der Querseite hängt der Rahmen hoch, \
                      an der Längsseite quer; mit beiden lässt er sich wahlweise hoch oder quer aufhängen"
-                ));
-                ui.horizontal(|ui| {
-                    let (mut short, mut long) = (p.hanger_sides.short(), p.hanger_sides.long());
-                    ui.checkbox(&mut short, tr!(l, "Short side (portrait)", "Querseite (hoch)"));
-                    ui.checkbox(&mut long, tr!(l, "Long side (landscape)", "Längsseite (quer)"));
-                    // at least one rail stays selected
-                    p.hanger_sides = match (short, long) {
-                        (true, true) => HangerSides::Both,
-                        (true, false) => HangerSides::Short,
-                        (false, true) => HangerSides::Long,
-                        (false, false) => p.hanger_sides,
-                    };
+                );
+                row(ui, tr!(l, "Rails", "Leisten"), rails_tip, |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let (mut short, mut long) = (p.hanger_sides.short(), p.hanger_sides.long());
+                        ui.add_space(4.0);
+                        ui.checkbox(&mut short, tr!(l, "Short side (portrait)", "Querseite (hoch)")).on_hover_text(rails_tip);
+                        ui.checkbox(&mut long, tr!(l, "Long side (landscape)", "Längsseite (quer)")).on_hover_text(rails_tip);
+                        // at least one rail stays selected
+                        p.hanger_sides = match (short, long) {
+                            (true, true) => HangerSides::Both,
+                            (true, false) => HangerSides::Short,
+                            (false, true) => HangerSides::Long,
+                            (false, false) => p.hanger_sides,
+                        };
+                    });
                 });
-                ui.end_row();
-                ui.label(tr!(l, "Number per rail", "Anzahl pro Leiste")).on_hover_text(tr!(
+                let count_tip = tr!(
                     l,
                     "One hanger in the middle or two (more stable, for wide frames). \
                      A rail that is split in the middle always gets two.",
                     "Eine Aufhängung in der Mitte oder zwei (stabiler, für breite Rahmen). \
                      Eine in der Mitte geteilte Leiste erhält immer zwei."
-                ));
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut p.hanger_count, 1, "1");
-                    ui.selectable_value(&mut p.hanger_count, 2, "2");
+                );
+                row(ui, tr!(l, "Number per rail", "Anzahl pro Leiste"), count_tip, |ui| {
+                    widgets::segmented(ui, &mut p.hanger_count, &[(1, "1"), (2, "2")]);
                 });
-                ui.end_row();
             }
-            ui.label(tr!(l, "Stand", "Standfuss"));
-            egui::ComboBox::from_id_salt("stand")
-                .selected_text(p.stand.name(l))
-                .show_ui(ui, |ui| {
-                    for f in Stand::ALL {
-                        ui.selectable_value(&mut p.stand, f, f.name(l));
-                    }
-                });
-            ui.end_row();
+            let stands: Vec<_> = Stand::ALL.iter().map(|&s| (s, icons::stand(s))).collect();
+            let opts: Vec<(Stand, &str, widgets::Icon)> =
+                stands.iter().map(|(s, f)| (*s, s.name(l), f as widgets::Icon)).collect();
+            row_caption(ui, tr!(l, "Stand", "Standfuss"), Some(p.stand.name(l)), "", |ui| {
+                widgets::tiles(ui, &mut p.stand, &opts);
+            });
             if p.stand != Stand::None {
-                ui.label(tr!(l, "Tilt", "Neigung"));
-                ui.add(egui::Slider::new(&mut p.tilt, 5.0..=30.0).suffix("°"));
-                ui.end_row();
+                let tilt_tip = tr!(l, "Tilt of the standing frame", "Neigung des stehenden Rahmens");
+                row(ui, tr!(l, "Tilt", "Neigung"), tilt_tip, |ui| {
+                    widgets::slider_num(ui, &mut p.tilt, 5.0..=30.0, "°", tilt_tip);
+                });
             }
         });
 
-        ui.add_space(8.0);
-        section_heading(ui, p, Section::Printer, tr!(l, "3D printer", "3D-Drucker"), l);
-        egui::Grid::new("printer").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label(tr!(l, "Printer", "Drucker"));
-            egui::ComboBox::from_id_salt("printer")
-                .selected_text({
-                    let matches = |f: &&(&str, f64, f64)| f.1 == p.bed_x && f.2 == p.bed_y;
-                    PRINTERS
-                        .iter()
-                        .filter(matches)
-                        .find(|f| f.0 == p.printer)
-                        .or_else(|| PRINTERS.iter().find(matches))
-                        .map(|f| printer_label(f.0, l))
-                        .unwrap_or(tr!(l, "Custom", "Benutzerdefiniert"))
-                })
-                .width(230.0)
-                .show_ui(ui, |ui| {
-                    for f in PRINTERS {
-                        let txt = format!("{}  ({:.0} × {:.0})", printer_label(f.0, l), f.1, f.2);
-                        let selected = f.0 == p.printer && f.1 == p.bed_x && f.2 == p.bed_y;
-                        if ui.selectable_label(selected, txt).clicked() {
-                            p.bed_x = f.1;
-                            p.bed_y = f.2;
-                            p.printer = f.0.to_string();
+        widgets::divider(ui);
+        section(ui, p, Section::Printer, tr!(l, "3D printer", "3D-Drucker"), |ui, p| {
+            row(ui, tr!(l, "Printer", "Drucker"), "", |ui| {
+                egui::ComboBox::from_id_salt("printer")
+                    .icon(widgets::combo_icon)
+                    .selected_text({
+                        let matches = |f: &&(&str, f64, f64)| f.1 == p.bed_x && f.2 == p.bed_y;
+                        PRINTERS
+                            .iter()
+                            .filter(matches)
+                            .find(|f| f.0 == p.printer)
+                            .or_else(|| PRINTERS.iter().find(matches))
+                            .map(|f| printer_label(f.0, l))
+                            .unwrap_or(tr!(l, "Custom", "Benutzerdefiniert"))
+                    })
+                    .width(ui.available_width())
+                    .show_ui(ui, |ui| {
+                        for f in PRINTERS {
+                            let txt = format!("{}  ({:.0} × {:.0})", printer_label(f.0, l), f.1, f.2);
+                            let selected = f.0 == p.printer && f.1 == p.bed_x && f.2 == p.bed_y;
+                            if ui.selectable_label(selected, txt).clicked() {
+                                p.bed_x = f.1;
+                                p.bed_y = f.2;
+                                p.printer = f.0.to_string();
+                            }
                         }
-                    }
-                });
-            ui.end_row();
+                    });
+            });
             mm(ui, tr!(l, "Bed X", "Druckbett X"), &mut p.bed_x, 80.0..=1000.0, tr!(l, "Usable width of the print bed", "Nutzbare Breite des Druckbetts"));
             mm(ui, tr!(l, "Bed Y", "Druckbett Y"), &mut p.bed_y, 80.0..=1000.0, tr!(l, "Usable depth of the print bed", "Nutzbare Tiefe des Druckbetts"));
-            ui.label(tr!(l, "Joint type", "Verbindungsart")).on_hover_text(tr!(
+            let joints: Vec<_> = Joint::ALL.iter().map(|&s| (s, icons::joint(s))).collect();
+            let opts: Vec<(Joint, &str, widgets::Icon)> =
+                joints.iter().map(|(s, f)| (*s, s.name(l), f as widgets::Icon)).collect();
+            let joint_tip = tr!(
                 l,
                 "How the frame pieces are joined if the frame has to be split",
                 "Wie die Rahmenteile verbunden werden, wenn der Rahmen geteilt werden muss"
-            ));
-            egui::ComboBox::from_id_salt("joint")
-                .selected_text(p.joint.name(l))
-                .show_ui(ui, |ui| {
-                    for f in Joint::ALL {
-                        ui.selectable_value(&mut p.joint, f, f.name(l));
-                    }
-                });
-            ui.end_row();
-            ui.label("");
-            ui.checkbox(
-                &mut p.always_split,
-                tr!(l, "Always split frame (4 pieces)", "Rahmen immer teilen (4 Teile)"),
-            )
-            .on_hover_text(tr!(
-                l,
-                "Split the frame into at least 4 pieces even if it would fit on the bed \
-                 (dovetail: one per side centre, mitre joints: 4 bars)",
-                "Rahmen auch dann in mindestens 4 Teile teilen, wenn er aufs Druckbett passen würde \
-                 (Schwalbenschwanz: in den Seitenmitten, Gehrung: 4 Leisten)"
-            ));
-            ui.end_row();
+            );
+            row_caption(ui, tr!(l, "Joint type", "Verbindungsart"), Some(p.joint.name(l)), joint_tip, |ui| {
+                widgets::tiles(ui, &mut p.joint, &opts);
+            });
+            row(ui, "", "", |ui| {
+                ui.checkbox(
+                    &mut p.always_split,
+                    tr!(l, "Always split frame (4 pieces)", "Rahmen immer teilen (4 Teile)"),
+                )
+                .on_hover_text(tr!(
+                    l,
+                    "Split the frame into at least 4 pieces even if it would fit on the bed \
+                     (dovetail: one per side centre, mitre joints: 4 bars)",
+                    "Rahmen auch dann in mindestens 4 Teile teilen, wenn er aufs Druckbett passen würde \
+                     (Schwalbenschwanz: in den Seitenmitten, Gehrung: 4 Leisten)"
+                ));
+            });
             mm(ui, tr!(l, "Joint tolerance", "Passungsspiel"), &mut p.tolerance, 0.0..=1.0, tr!(l, "Clearance of the dovetail joints", "Spiel der Schwalbenschwanz-Steckverbindungen"));
         });
-        ui.add_space(8.0);
-        if ui.button(tr!(l, "Reset to defaults", "Standardwerte")).clicked() {
-            *p = Params {
-                language: l,
-                ..Params::default()
-            };
-        }
+
+        widgets::divider(ui);
+        ui.add_space(SP_S);
+        let all_default = {
+            let d = Params { language: l, ..Params::default() };
+            *p == d
+        };
+        ui.add_enabled_ui(!all_default, |ui| {
+            if ui
+                .add(egui::Button::new(RichText::new(tr!(l, "⟲  Reset all settings", "⟲  Alle Einstellungen zurücksetzen")).color(theme::palette(ui.ctx()).muted)).frame(false))
+                .on_hover_text(tr!(l, "Restore the defaults of all sections", "Standardwerte aller Bereiche wiederherstellen"))
+                .clicked()
+            {
+                *p = Params {
+                    language: l,
+                    ..Params::default()
+                };
+            }
+        });
         self.swatch = swatch;
+        self.thumbs = thumbs;
     }
 
     fn update_design(&mut self, ctx: &egui::Context) {
@@ -773,15 +959,96 @@ impl App {
                 let _ = tx.send((r, t.elapsed().as_secs_f64() * 1000.0));
                 ctx2.request_repaint();
             });
-            self.job = Some(Job { params, rx });
+            self.job = Some(Job { params, rx, started: Instant::now() });
         }
     }
 
+    /// A design job has been running for a noticeable time.
+    fn generating(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| j.started.elapsed() > Duration::from_millis(180))
+    }
+
+    /// Key dimensions, notes and warnings above the preview.
+    fn summary_ui(&self, ui: &mut egui::Ui, d: &Design) {
+        let l = self.p.language;
+        let pal = theme::palette(ui.ctx());
+        let s = d.summary;
+        let stat = |ui: &mut egui::Ui, label: &str, value: String, big: bool| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(RichText::new(label).small().color(pal.muted));
+                let rt = RichText::new(value).color(pal.text);
+                ui.label(if big { rt.font(theme::display_font()) } else { rt.size(14.0) });
+            });
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(28.0, 8.0);
+            stat(ui, tr!(l, "Outer size", "Aussenmass"), format!("{} × {} mm", fmt_mm(s.outer[0]), fmt_mm(s.outer[1])), true);
+            ui.with_layout(Layout::left_to_right(Align::Max), |ui| {
+                ui.spacing_mut().item_spacing.x = 24.0;
+                stat(ui, tr!(l, "Depth", "Tiefe"), format!("{} mm", fmt_mm(s.outer[2])), false);
+                stat(ui, tr!(l, "Visible window", "Sichtausschnitt"), format!("{} × {} mm", fmt_mm(s.window[0]), fmt_mm(s.window[1])), false);
+                stat(
+                    ui,
+                    tr!(l, "Rebate", "Falz"),
+                    format!("{} × {} × {} mm", fmt_mm(s.rebate[0]), fmt_mm(s.rebate[1]), fmt_mm(s.rebate[2])),
+                    false,
+                );
+                stat(ui, tr!(l, "Parts", "Teile"), d.parts.len().to_string(), false);
+            });
+        });
+        // further notes (the first two lines are the dimensions shown above)
+        let notes = d.info.get(2..).unwrap_or_default();
+        if !notes.is_empty() {
+            ui.add_space(SP_XS);
+            for n in notes {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new("•").color(pal.faint));
+                    ui.add(egui::Label::new(RichText::new(n).color(pal.muted)).wrap());
+                });
+            }
+        }
+        for w in &d.warnings {
+            ui.add_space(SP_XS);
+            widgets::banner(ui, Tone::Warning, w);
+        }
+    }
+
+    /// Centred message in the viewport area (loading, error).
+    fn empty_state(&self, ui: &mut egui::Ui, err: Option<&str>) {
+        let l = self.p.language;
+        let pal = theme::palette(ui.ctx());
+        let rect = ui.available_rect_before_wrap();
+        ui.painter().rect(rect, R_PANEL, pal.surface, Stroke::new(1.0_f32, pal.stroke), StrokeKind::Inside);
+        let inner = Rect::from_center_size(rect.center(), vec2(rect.width().min(440.0), 160.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Center)), |ui| {
+            match err {
+                None => {
+                    ui.add(egui::Spinner::new().size(28.0).color(pal.accent_fg));
+                    ui.add_space(SP_M);
+                    ui.label(RichText::new(tr!(l, "Generating preview…", "Vorschau wird erzeugt…")).color(pal.muted));
+                }
+                Some(e) => {
+                    ui.label(RichText::new("⚠").size(30.0).color(pal.error));
+                    ui.add_space(SP_S);
+                    ui.label(RichText::new(tr!(l, "This frame cannot be generated", "Dieser Rahmen kann nicht erzeugt werden")).heading().color(pal.text));
+                    ui.add_space(SP_XS);
+                    ui.add(egui::Label::new(RichText::new(e).color(pal.error)).wrap());
+                    ui.add_space(SP_S);
+                    ui.label(RichText::new(tr!(l, "Adjust the settings on the left.", "Passen Sie die Einstellungen links an.")).color(pal.muted));
+                }
+            }
+        });
+        ui.allocate_rect(rect, Sense::hover());
+    }
+
     fn preview(&mut self, ui: &mut egui::Ui, items: &[(&Mesh, [u8; 3])], show_bed: bool) {
+        let pal = theme::palette(ui.ctx());
         let size = ui.available_size();
         let (resp, painter) = ui.allocate_painter(size, Sense::click_and_drag());
         let rect = resp.rect;
-        painter.rect_filled(rect, 4.0, Color32::from_rgb(38, 41, 46));
+        painter.rect(rect, R_PANEL, pal.surface, Stroke::new(1.0_f32, pal.stroke), StrokeKind::Inside);
         if resp.double_clicked() {
             (self.yaw, self.pitch, self.zoom) = VIEW_DEFAULT;
         }
@@ -840,11 +1107,9 @@ impl App {
                 [c[0] - self.p.bed_x / 2.0, c[1] + self.p.bed_y / 2.0, lo[2]],
             ];
             let pts: Vec<Pos2> = bed.iter().map(|&v| to_screen(xf(v))).collect();
+            let clip = painter.with_clip_rect(rect.shrink(1.0));
             for i in 0..4 {
-                painter.line_segment(
-                    [pts[i], pts[(i + 1) % 4]],
-                    Stroke::new(1.0_f32, Color32::from_rgb(90, 95, 105)),
-                );
+                clip.line_segment([pts[i], pts[(i + 1) % 4]], Stroke::new(1.0_f32, pal.bed));
             }
         }
 
@@ -946,39 +1211,58 @@ impl App {
             egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
             Color32::WHITE,
         );
-        painter.text(
-            rect.left_bottom() + Vec2::new(8.0, -8.0),
-            egui::Align2::LEFT_BOTTOM,
-            {
-                let ms = self.gen_ms;
-                if show_bed {
-                    tr!(
-                        self.p.language,
-                        format!("Drag: rotate   Scroll: zoom   Double-click: reset   (part shown in print orientation, generated in {ms:.0} ms)"),
-                        format!("Ziehen: drehen   Mausrad: zoomen   Doppelklick: zurücksetzen   (Teil in Druckposition, erzeugt in {ms:.0} ms)")
-                    )
-                } else {
-                    tr!(
-                        self.p.language,
-                        format!("Drag: rotate   Scroll: zoom   Double-click: reset   (assembled frame, front facing up, generated in {ms:.0} ms)"),
-                        format!("Ziehen: drehen   Mausrad: zoomen   Doppelklick: zurücksetzen   (zusammengebauter Rahmen, Sichtseite oben, erzeugt in {ms:.0} ms)")
-                    )
-                }
-            },
-            egui::FontId::proportional(12.0),
-            Color32::GRAY,
-        );
-        // reset the camera: button in the top right corner or double click
+
+        // overlays: hints bottom left, what is shown bottom right
         let l = self.p.language;
+        let small = FontId::proportional(theme::TEXT_SMALL);
+        painter.text(
+            rect.left_bottom() + vec2(SP_M, -10.0),
+            Align2::LEFT_BOTTOM,
+            tr!(
+                l,
+                "Drag to rotate  ·  Scroll to zoom  ·  Double-click to reset",
+                "Ziehen: drehen  ·  Mausrad: zoomen  ·  Doppelklick: zurücksetzen"
+            ),
+            small.clone(),
+            pal.muted,
+        );
+        let ms = self.gen_ms;
+        painter.text(
+            rect.right_bottom() + vec2(-SP_M, -10.0),
+            Align2::RIGHT_BOTTOM,
+            if show_bed {
+                tr!(l, format!("Print orientation  ·  {ms:.0} ms"), format!("Druckposition  ·  {ms:.0} ms"))
+            } else {
+                tr!(l, format!("Assembled, front up  ·  {ms:.0} ms"), format!("Zusammengebaut, Sichtseite oben  ·  {ms:.0} ms"))
+            },
+            small,
+            pal.faint,
+        );
+
+        // generating indicator (only for jobs that take a noticeable time)
+        if self.generating() {
+            let pr = Rect::from_min_size(rect.left_top() + vec2(SP_M, SP_M), vec2(132.0, 28.0));
+            let text = tr!(l, "Generating…", "Wird erzeugt…");
+            let galley = painter.layout_no_wrap(text.into(), FontId::proportional(theme::TEXT_BODY), pal.text);
+            let pr = Rect::from_min_size(pr.min, vec2(galley.size().x + 42.0, 28.0));
+            painter.rect(pr, R_CARD, pal.bg, Stroke::new(1.0_f32, pal.stroke), StrokeKind::Inside);
+            painter.galley(pos2(pr.left() + 32.0, pr.center().y - galley.size().y / 2.0), galley, pal.text);
+            let sr = Rect::from_center_size(pos2(pr.left() + 16.0, pr.center().y), Vec2::splat(14.0));
+            ui.put(sr, egui::Spinner::new().size(14.0).color(pal.accent_fg));
+        }
+
+        // reset the camera: button in the top right corner or double click
         let moved = (self.yaw, self.pitch, self.zoom) != VIEW_DEFAULT;
-        let corner = egui::Rect::from_min_max(rect.left_top() + Vec2::splat(8.0), rect.right_top() + Vec2::new(-8.0, 30.0));
+        let corner = Rect::from_min_max(rect.left_top() + Vec2::splat(SP_M), rect.right_top() + vec2(-SP_M, 40.0));
         let reset = ui
             .scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(corner)
-                    .layout(egui::Layout::right_to_left(egui::Align::Min)),
+                    .layout(Layout::right_to_left(Align::Min)),
                 |ui| {
-                    ui.add_enabled(moved, egui::Button::new(tr!(l, "⟲ Reset view", "⟲ Ansicht zurücksetzen")))
+                    let w = &mut ui.visuals_mut().widgets;
+                    w.inactive.weak_bg_fill = pal.bg;
+                    ui.add_enabled(moved, egui::Button::new(tr!(l, "⟲  Reset view", "⟲  Ansicht zurücksetzen")))
                         .on_hover_text(tr!(
                             l,
                             "Restore the initial rotation and zoom (or double-click the view)",
@@ -992,140 +1276,227 @@ impl App {
             (self.yaw, self.pitch, self.zoom) = VIEW_DEFAULT;
         }
     }
+
+    /// Output folder, open in slicer and the primary export action.
+    fn action_bar(&mut self, ctx: &egui::Context) {
+        let l = self.p.language;
+        let pal = theme::palette(ctx);
+        let frame = egui::Frame::new()
+            .fill(pal.bg)
+            .inner_margin(Margin { left: 12, right: 12, top: 9, bottom: 9 });
+        egui::TopBottomPanel::bottom("export").frame(frame).show(ctx, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let ready = self.export_ready();
+                let export_tip = tr!(
+                    l,
+                    "Write the STL files and the assembly instructions to the output folder (Ctrl+E)",
+                    "STL-Dateien und Montageanleitung in den Zielordner schreiben (Ctrl+E)"
+                );
+                if widgets::primary_button(ui, tr!(l, "Export STL files", "STL-Dateien exportieren"), ready)
+                    .on_hover_text(export_tip)
+                    .on_disabled_hover_text(tr!(l, "Waiting for the preview…", "Warten auf die Vorschau…"))
+                    .clicked()
+                {
+                    self.export();
+                }
+                ui.add_space(SP_XS);
+
+                // open in slicer: split button (action + choice of slicer)
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let menu = ui.add(
+                    egui::Button::new(RichText::new("⏷").size(11.0)).corner_radius(egui::CornerRadius {
+                        nw: 0,
+                        sw: 0,
+                        ne: R_CONTROL,
+                        se: R_CONTROL,
+                    })
+                    .min_size(vec2(26.0, 30.0)),
+                )
+                .on_hover_text(tr!(l, "Choose the slicer", "Slicer wählen"));
+                let mut choose = false;
+                egui::Popup::menu(&menu).show(|ui| {
+                    for s in &self.slicers {
+                        ui.selectable_value(&mut self.slicer, Some(s.clone()), &s.name);
+                    }
+                    if !self.slicers.is_empty() {
+                        ui.separator();
+                    }
+                    if ui.button(tr!(l, "Other program…", "Anderes Programm…")).clicked() {
+                        choose = true;
+                    }
+                });
+                if choose {
+                    self.run(Cmd::ChooseSlicer, ui.ctx());
+                }
+                let rounded_left = egui::CornerRadius { nw: R_CONTROL, sw: R_CONTROL, ne: 0, se: 0 };
+                match self.slicer.clone() {
+                    Some(s) => {
+                        let text = tr!(l, format!("▶  Open in {}", s.name), format!("▶  In {} öffnen", s.name));
+                        if ui
+                            .add_enabled(ready, egui::Button::new(text).corner_radius(rounded_left).min_size(vec2(0.0, 30.0)))
+                            .on_hover_text(tr!(
+                                l,
+                                "Export the files and open the STL files directly in the slicer (Ctrl+Shift+E)",
+                                "Dateien exportieren und die STL-Dateien direkt im Slicer öffnen (Ctrl+Shift+E)"
+                            ))
+                            .clicked()
+                        {
+                            self.open_in_slicer();
+                        }
+                    }
+                    None => {
+                        if ui
+                            .add(egui::Button::new(tr!(l, "Choose slicer…", "Slicer wählen…")).corner_radius(rounded_left).min_size(vec2(0.0, 30.0)))
+                            .on_hover_text(tr!(
+                                l,
+                                "No slicer was found on this computer – choose the program",
+                                "Auf diesem Computer wurde kein Slicer gefunden – Programm wählen"
+                            ))
+                            .clicked()
+                        {
+                            self.run(Cmd::ChooseSlicer, ui.ctx());
+                        }
+                    }
+                }
+                ui.spacing_mut().item_spacing.x = SP_S;
+                ui.add_space(SP_L);
+
+                // output folder takes the remaining space
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.label(RichText::new(tr!(l, "Output folder", "Zielordner")).color(pal.muted));
+                    let w = (ui.available_width() - CONTROL_H - SP_S).max(80.0);
+                    ui.add(egui::TextEdit::singleline(&mut self.output_dir).desired_width(w).margin(vec2(8.0, 5.0)))
+                        .on_hover_text(tr!(l, "Folder the files are written to", "Ordner, in den die Dateien geschrieben werden"));
+                    if widgets::icon_button(ui, "🗁", tr!(l, "Choose output folder…", "Zielordner wählen…"), true).clicked() {
+                        self.run(Cmd::ChooseFolder, ui.ctx());
+                    }
+                });
+            });
+        });
+    }
+
+    /// Feedback after export/save in the bottom right corner, fades out.
+    fn toast_ui(&mut self, ctx: &egui::Context, anchor: Pos2) {
+        let Some(t) = &self.toast else { return };
+        let life = if t.tone == Tone::Error { 12.0 } else { 6.0 };
+        let age = t.since.elapsed().as_secs_f32();
+        if age > life {
+            self.toast = None;
+            return;
+        }
+        let pal = theme::palette(ctx);
+        let (fg, _, icon) = widgets::tone_style(ctx, t.tone);
+        let opacity = ((life - age) / 0.4).clamp(0.0, 1.0);
+        let mut close = false;
+        egui::Area::new(egui::Id::new("toast"))
+            .order(egui::Order::Foreground)
+            .pivot(Align2::RIGHT_BOTTOM)
+            .fixed_pos(anchor)
+            .interactable(true)
+            .show(ctx, |ui| {
+                ui.set_opacity(opacity);
+                widgets::card_frame(ctx)
+                    .inner_margin(Margin { left: 12, right: 6, top: 8, bottom: 8 })
+                    .show(ui, |ui| {
+                        ui.set_max_width(420.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(icon).color(fg).size(15.0));
+                            ui.add(egui::Label::new(RichText::new(&t.text).color(pal.text)).wrap());
+                            close = widgets::icon_button(ui, "🗙", "", true).clicked();
+                        });
+                    });
+            });
+        if close {
+            self.toast = None;
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+    }
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.update_design(ctx);
         self.menu_bar(ctx);
+        self.action_bar(ctx);
+        let pal = theme::palette(ctx);
 
         egui::SidePanel::left("parameters")
             .resizable(true)
-            .default_width(330.0)
+            .default_width(344.0)
+            .width_range(300.0..=520.0)
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 12, right: 2, top: 4, bottom: 0 }))
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.add_space(6.0);
-                    self.parameter_ui(ui);
-                    ui.add_space(12.0);
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(Margin { left: 0, right: 12, top: 0, bottom: 0 }).show(ui, |ui| {
+                        self.parameter_ui(ui);
+                        ui.add_space(SP_L);
+                    });
                 });
             });
 
         let l = self.p.language;
-        egui::TopBottomPanel::bottom("export").show(ctx, |ui| {
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(tr!(l, "Output folder:", "Zielordner:"));
-                ui.add(egui::TextEdit::singleline(&mut self.output_dir).desired_width(280.0));
-                if ui.button("…").on_hover_text(tr!(l, "Choose output folder…", "Zielordner wählen…")).clicked() {
-                    self.run(Cmd::ChooseFolder, ui.ctx());
-                }
-                let ready = self.export_ready();
-                if ui
-                    .add_enabled(ready, egui::Button::new(tr!(l, "💾  Export STL files", "💾  STL-Dateien exportieren")))
-                    .clicked()
-                {
-                    self.export();
-                }
-                ui.separator();
-                let none = tr!(l, "(no slicer found)", "(kein Slicer gefunden)");
-                let mut choose = false;
-                egui::ComboBox::from_id_salt("slicer")
-                    .selected_text(self.slicer.as_ref().map(|s| s.name.as_str()).unwrap_or(none))
-                    .show_ui(ui, |ui| {
-                        for s in &self.slicers {
-                            ui.selectable_value(&mut self.slicer, Some(s.clone()), &s.name);
-                        }
-                        if ui.selectable_label(false, tr!(l, "Other program…", "Anderes Programm…")).clicked() {
-                            choose = true;
-                        }
-                    })
-                    .response
-                    .on_hover_text(tr!(l, "Slicer the files are opened in", "Slicer, in dem die Dateien geöffnet werden"));
-                if choose {
-                    self.run(Cmd::ChooseSlicer, ui.ctx());
-                }
-                let can = ready && self.slicer.is_some();
-                if ui
-                    .add_enabled(can, egui::Button::new(tr!(l, "▶  Open in slicer", "▶  Im Slicer öffnen")))
-                    .on_hover_text(tr!(
-                        l,
-                        "Export the files and open the STL files directly in the slicer",
-                        "Dateien exportieren und die STL-Dateien direkt im Slicer öffnen"
-                    ))
-                    .clicked()
-                {
-                    self.open_in_slicer();
-                }
-            });
-            if !self.status.is_empty() {
-                ui.label(&self.status);
-            }
-            ui.add_space(6.0);
-        });
-
-        egui::CentralPanel::default().show(ctx, |ui| {
-            let Some(res) = &self.result else {
-                ui.centered_and_justified(|ui| ui.spinner());
-                return;
-            };
-            match res {
-                Err(e) => {
-                    ui.colored_label(Color32::from_rgb(240, 110, 100), format!("⚠ {e}"));
-                }
-                Ok(d) => {
-                    for i in &d.info {
-                        ui.label(format!("ℹ {i}"));
+        let central = egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(pal.bg).inner_margin(Margin { left: 16, right: 16, top: 12, bottom: 12 }))
+            .show(ctx, |ui| {
+                let Some(res) = &self.result else {
+                    self.empty_state(ui, None);
+                    return;
+                };
+                match res {
+                    Err(e) => {
+                        let e = e.clone();
+                        self.empty_state(ui, Some(&e));
                     }
-                    for w in &d.warnings {
-                        ui.colored_label(Color32::from_rgb(240, 190, 90), format!("⚠ {w}"));
-                    }
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(
-                            &mut self.show_assembly,
-                            tr!(l, "Complete frame", "Kompletter Rahmen"),
-                        )
-                        .on_hover_text(tr!(
-                            l,
-                            "Show all parts assembled (front facing up)",
-                            "Alle Teile zusammengebaut anzeigen (Sichtseite oben)"
-                        ));
-                        ui.separator();
-                        for (i, part) in d.parts.iter().enumerate() {
-                            let (lo, hi) = part.mesh.bbox();
-                            let txt = format!(
-                                "{}  ({:.0}×{:.0}×{:.1})",
-                                part.name,
-                                hi[0] - lo[0],
-                                hi[1] - lo[1],
-                                hi[2] - lo[2]
-                            );
-                            if ui
-                                .selectable_label(!self.show_assembly && self.selected == i, txt)
+                    Ok(d) => {
+                        self.summary_ui(ui, d);
+                        ui.add_space(SP_M);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                            if widgets::pill(ui, self.show_assembly, tr!(l, "Complete frame", "Kompletter Rahmen"), "")
+                                .on_hover_text(tr!(
+                                    l,
+                                    "Show all parts assembled (front facing up)",
+                                    "Alle Teile zusammengebaut anzeigen (Sichtseite oben)"
+                                ))
                                 .clicked()
                             {
-                                self.selected = i;
-                                self.show_assembly = false;
+                                self.show_assembly = true;
                             }
-                        }
-                    });
-                    ui.add_space(4.0);
+                            let (r, _) = ui.allocate_exact_size(vec2(9.0, 30.0), Sense::hover());
+                            ui.painter().vline(r.center().x, r.y_range().shrink(6.0), Stroke::new(1.0_f32, pal.stroke));
+                            for (i, part) in d.parts.iter().enumerate() {
+                                let (lo, hi) = part.mesh.bbox();
+                                let dims = format!("{:.0}×{:.0}×{:.1}", hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+                                let sel = !self.show_assembly && self.selected == i;
+                                if widgets::pill(ui, sel, &part.name, &dims)
+                                    .on_hover_text(tr!(l, "Part in print orientation", "Teil in Druckposition"))
+                                    .clicked()
+                                {
+                                    self.selected = i;
+                                    self.show_assembly = false;
+                                }
+                            }
+                        });
+                        ui.add_space(SP_S);
+                    }
                 }
-            }
-            if let Some(Ok(d)) = self.result.take() {
-                if self.show_assembly {
-                    let items: Vec<(&Mesh, [u8; 3])> =
-                        d.assembly.iter().map(|(m, c)| (m, *c)).collect();
-                    self.preview(ui, &items, false);
-                } else if let Some(part) = d.parts.get(self.selected) {
-                    self.preview(ui, &[(&part.mesh, crate::design::WOOD_A)], true);
+                if let Some(Ok(d)) = self.result.take() {
+                    if self.show_assembly {
+                        let items: Vec<(&Mesh, [u8; 3])> =
+                            d.assembly.iter().map(|(m, c)| (m, *c)).collect();
+                        self.preview(ui, &items, false);
+                    } else if let Some(part) = d.parts.get(self.selected) {
+                        self.preview(ui, &[(&part.mesh, crate::design::WOOD_A)], true);
+                    }
+                    self.result = Some(Ok(d));
                 }
-                self.result = Some(Ok(d));
-            }
-            if self.job.is_some() {
-                ctx.request_repaint();
-            }
-        });
+                if self.job.is_some() {
+                    ctx.request_repaint();
+                }
+            });
+        let anchor = central.response.rect.right_bottom() - vec2(28.0, 50.0);
+        self.toast_ui(ctx, anchor);
     }
 }
 
@@ -1144,6 +1515,7 @@ mod tests {
         app.save(&path);
         assert!(!app.dirty());
         assert_eq!(app.config_path.as_deref(), Some(path.as_path()));
+        assert_eq!(app.toast.as_ref().map(|t| t.tone), Some(Tone::Success));
 
         let mut other = App::default();
         other.p.language = Language::German;
@@ -1159,7 +1531,15 @@ mod tests {
         std::fs::write(&path, "{ not json").unwrap();
         other.open(&path);
         assert!(other.status.contains("nicht geöffnet"));
+        assert_eq!(other.toast.as_ref().map(|t| t.tone), Some(Tone::Error));
         assert_eq!(other.p.picture_width, 123.0);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn mm_formatting() {
+        assert_eq!(fmt_mm(142.0), "142");
+        assert_eq!(fmt_mm(7.2), "7.2");
+        assert_eq!(fmt_mm(3.04), "3");
     }
 }
