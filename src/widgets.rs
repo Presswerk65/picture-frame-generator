@@ -8,6 +8,7 @@ use eframe::egui::{
     RichText, Sense, Shape, Stroke, StrokeKind, TextStyle, TextWrapMode, Ui, Vec2, WidgetInfo,
     WidgetText, WidgetType, pos2, vec2,
 };
+use egui_phosphor::regular as ph;
 use std::ops::RangeInclusive;
 
 // ---------------------------------------------------------------------------
@@ -175,7 +176,7 @@ pub fn icon_button(ui: &mut Ui, glyph: &str, tip: &str, enabled: bool) -> Respon
 /// The one dominant action: accent fill, dark text.
 pub fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
     let pal = theme::palette(ui.ctx());
-    let galley = text_galley(ui, RichText::new(text).size(14.0), TextStyle::Button);
+    let galley = text_galley(ui, RichText::new(text).font(theme::semibold(13.5)), TextStyle::Button);
     let size = vec2(galley.size().x + 36.0, 34.0);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
@@ -252,7 +253,7 @@ pub fn section(
     let reset = ui
         .put(br, |ui: &mut Ui| {
             if modified {
-                icon_button(ui, "⟲", reset_tip, true)
+                icon_button(ui, ph::ARROW_COUNTER_CLOCKWISE, reset_tip, true)
             } else {
                 ui.allocate_exact_size(br.size(), Sense::hover()).1
             }
@@ -420,10 +421,10 @@ pub enum Tone {
 pub fn tone_style(ctx: &egui::Context, tone: Tone) -> (Color32, Color32, &'static str) {
     let pal = theme::palette(ctx);
     match tone {
-        Tone::Info => (pal.muted, pal.surface, "ℹ"),
-        Tone::Success => (pal.success, pal.surface, "✔"),
-        Tone::Warning => (pal.warn, pal.warn_bg, "⚠"),
-        Tone::Error => (pal.error, pal.error_bg, "⚠"),
+        Tone::Info => (pal.muted, pal.surface, ph::INFO),
+        Tone::Success => (pal.success, pal.surface, ph::CHECK_CIRCLE),
+        Tone::Warning => (pal.warn, pal.warn_bg, ph::WARNING),
+        Tone::Error => (pal.error, pal.error_bg, ph::WARNING_CIRCLE),
     }
 }
 

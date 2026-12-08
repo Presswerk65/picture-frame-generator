@@ -34,13 +34,18 @@ pub struct Palette {
     pub accent_fg: Color32,
     /// background of selected items
     pub accent_tint: Color32,
+    /// background of selected text
+    pub text_select: Color32,
     pub warn: Color32,
     pub warn_bg: Color32,
     pub error: Color32,
     pub error_bg: Color32,
     pub success: Color32,
-    /// outline of the print bed in the 3D view
+    /// print bed in the 3D view: outline, plate, grid lines (10 mm, 50 mm)
     pub bed: Color32,
+    pub bed_plate: Color32,
+    pub bed_grid: Color32,
+    pub bed_grid_major: Color32,
     pub shadow: Color32,
 }
 
@@ -62,12 +67,16 @@ pub const DARK: Palette = Palette {
     on_accent: Color32::from_rgb(0x1C, 0x1F, 0x23),
     accent_fg: Color32::from_rgb(0xE2, 0xB0, 0x68),
     accent_tint: Color32::from_rgb(0x3D, 0x36, 0x2C),
+    text_select: Color32::from_rgb(0x5A, 0x4A, 0x32),
     warn: Color32::from_rgb(0xF2, 0xCC, 0x3D),
     warn_bg: Color32::from_rgb(0x36, 0x32, 0x1E),
     error: Color32::from_rgb(0xFF, 0x6B, 0x4A),
     error_bg: Color32::from_rgb(0x3A, 0x24, 0x22),
     success: Color32::from_rgb(0x6C, 0xC7, 0x8C),
     bed: Color32::from_rgb(0x4F, 0x57, 0x61),
+    bed_plate: Color32::from_rgb(0x2A, 0x2F, 0x35),
+    bed_grid: Color32::from_rgb(0x31, 0x37, 0x3E),
+    bed_grid_major: Color32::from_rgb(0x3B, 0x42, 0x4A),
     shadow: Color32::from_black_alpha(90),
 };
 
@@ -88,13 +97,18 @@ pub const LIGHT: Palette = Palette {
     accent_hover: Color32::from_rgb(0xCF, 0x98, 0x48),
     on_accent: Color32::from_rgb(0x1C, 0x1F, 0x23),
     accent_fg: Color32::from_rgb(0x9A, 0x63, 0x14),
-    accent_tint: Color32::from_rgb(0xF5, 0xE6, 0xCF),
+    // selection: accent outline on a light neutral fill (clearly not the warning yellow)
+    accent_tint: Color32::from_rgb(0xF4, 0xF5, 0xF7),
+    text_select: Color32::from_rgb(0xF2, 0xDC, 0xB4),
     warn: Color32::from_rgb(0x8A, 0x6A, 0x00),
-    warn_bg: Color32::from_rgb(0xFF, 0xF4, 0xC2),
+    warn_bg: Color32::from_rgb(0xFF, 0xF1, 0xA8),
     error: Color32::from_rgb(0xC8, 0x3A, 0x1E),
     error_bg: Color32::from_rgb(0xFC, 0xE5, 0xDF),
     success: Color32::from_rgb(0x23, 0x8A, 0x4B),
     bed: Color32::from_rgb(0xA9, 0xB0, 0xB8),
+    bed_plate: Color32::from_rgb(0xE6, 0xE9, 0xED),
+    bed_grid: Color32::from_rgb(0xDA, 0xDE, 0xE3),
+    bed_grid_major: Color32::from_rgb(0xC8, 0xCE, 0xD4),
     shadow: Color32::from_black_alpha(36),
 };
 
@@ -125,20 +139,55 @@ pub const LABEL_W: f32 = 122.0;
 pub const NUM_W: f32 = 96.0;
 
 // Type scale
-pub const TEXT_SMALL: f32 = 11.5;
-pub const TEXT_BODY: f32 = 13.0;
-pub const TEXT_HEADING: f32 = 15.0;
-pub const TEXT_DISPLAY: f32 = 20.0;
+pub const TEXT_SMALL: f32 = 11.0;
+pub const TEXT_BODY: f32 = 12.5;
+pub const TEXT_HEADING: f32 = 13.5;
+pub const TEXT_DISPLAY: f32 = 19.0;
 
-pub fn display_font() -> FontId {
-    FontId::proportional(TEXT_DISPLAY)
+/// Font family of the semibold weight (headings, key figures, primary button).
+pub fn semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("semibold".into()))
 }
 
-/// Install the theme: follow the system (light or dark), both styled.
+pub fn display_font() -> FontId {
+    semibold(TEXT_DISPLAY)
+}
+
+/// Install fonts and theme. The theme follows the system (light or dark)
+/// unless the user chose one (that choice is restored by eframe).
 pub fn install(ctx: &egui::Context) {
-    ctx.options_mut(|o| o.theme_preference = egui::ThemePreference::System);
+    install_fonts(ctx);
     ctx.style_mut_of(Theme::Dark, |s| apply(s, &DARK, true));
     ctx.style_mut_of(Theme::Light, |s| apply(s, &LIGHT, false));
+}
+
+/// Inter (regular and semibold, SIL Open Font License, see assets/fonts/OFL.txt) with
+/// the Phosphor icons; egui's default fonts stay as fallback.
+fn install_fonts(ctx: &egui::Context) {
+    use std::sync::Arc;
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "inter".into(),
+        Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-Regular.ttf"))),
+    );
+    fonts.font_data.insert(
+        "inter-semibold".into(),
+        Arc::new(egui::FontData::from_static(include_bytes!("../assets/fonts/Inter-SemiBold.ttf"))),
+    );
+    // The Inter files are a Latin subset of Inter 4.1 without its private use
+    // area glyphs, which would otherwise cover the Phosphor icons.
+    fonts
+        .font_data
+        .insert("phosphor".into(), Arc::new(egui_phosphor::Variant::Regular.font_data()));
+    let rest: Vec<String> = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let family = |main: &str| {
+        let mut v = vec![main.to_string(), "phosphor".to_string()];
+        v.extend(rest.iter().cloned());
+        v
+    };
+    fonts.families.insert(FontFamily::Proportional, family("inter"));
+    fonts.families.insert(FontFamily::Name("semibold".into()), family("inter-semibold"));
+    ctx.set_fonts(fonts);
 }
 
 fn apply(style: &mut egui::Style, p: &Palette, dark: bool) {
@@ -146,7 +195,7 @@ fn apply(style: &mut egui::Style, p: &Palette, dark: bool) {
         (TextStyle::Small, FontId::new(TEXT_SMALL, FontFamily::Proportional)),
         (TextStyle::Body, FontId::new(TEXT_BODY, FontFamily::Proportional)),
         (TextStyle::Button, FontId::new(TEXT_BODY, FontFamily::Proportional)),
-        (TextStyle::Heading, FontId::new(TEXT_HEADING, FontFamily::Proportional)),
+        (TextStyle::Heading, semibold(TEXT_HEADING)),
         (TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace)),
     ]
     .into();
@@ -183,7 +232,7 @@ fn apply(style: &mut egui::Style, p: &Palette, dark: bool) {
     v.hyperlink_color = p.accent_fg;
     v.warn_fg_color = p.warn;
     v.error_fg_color = p.error;
-    v.selection.bg_fill = p.accent_tint;
+    v.selection.bg_fill = p.text_select;
     v.selection.stroke = Stroke::new(1.5_f32, p.accent_fg);
     v.text_cursor.stroke = Stroke::new(2.0_f32, p.accent_fg);
     v.slider_trailing_fill = true;

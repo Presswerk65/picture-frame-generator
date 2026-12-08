@@ -8,6 +8,7 @@ use crate::slicer::{self, Slicer};
 use crate::theme::{self, CONTROL_H, R_CARD, R_CONTROL, R_PANEL, SP_L, SP_M, SP_S, SP_XS};
 use crate::tr;
 use crate::widgets::{self, Tone, icons, mm, row, row_caption};
+use egui_phosphor::regular as ph;
 use eframe::egui::{
     self, Align, Align2, Color32, FontId, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
     TextureHandle, Vec2, pos2, vec2,
@@ -448,9 +449,9 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let pref = ui.ctx().options(|o| o.theme_preference);
                     let theme_icon = match pref {
-                        egui::ThemePreference::Dark => "🌙",
-                        egui::ThemePreference::Light => "☀",
-                        egui::ThemePreference::System => "◑",
+                        egui::ThemePreference::Dark => ph::MOON,
+                        egui::ThemePreference::Light => ph::SUN,
+                        egui::ThemePreference::System => ph::CIRCLE_HALF,
                     };
                     ui.menu_button(RichText::new(theme_icon).color(pal.muted), |ui| {
                         for (p, text) in [
@@ -465,7 +466,7 @@ impl App {
                     })
                     .response
                     .on_hover_text(tr!(l, "Appearance", "Darstellung"));
-                    ui.menu_button(RichText::new(format!("🌐 {}", l.name())).color(pal.muted), |ui| {
+                    ui.menu_button(RichText::new(format!("{}  {}", ph::GLOBE, l.name())).color(pal.muted), |ui| {
                         for lang in Language::ALL {
                             ui.selectable_value(&mut self.p.language, lang, lang.name());
                         }
@@ -545,7 +546,7 @@ fn paint_swatch(ui: &egui::Ui, rect: Rect, tex: Option<&TextureHandle>, t: Textu
             // own image not chosen (or not readable)
             ui.painter().rect(rect, radius, pal.field, Stroke::new(1.0_f32, pal.stroke_strong), StrokeKind::Inside);
             let s = (rect.height() * 0.4).min(22.0);
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, "🖼", FontId::proportional(s), pal.muted);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, ph::IMAGE, FontId::proportional(s), pal.muted);
         }
     }
 }
@@ -684,7 +685,7 @@ impl App {
                             }
                         }
                     });
-                if widgets::icon_button(ui, "⬌", tr!(l, "Swap portrait/landscape", "Hoch-/Querformat tauschen"), true).clicked() {
+                if widgets::icon_button(ui, ph::ARROWS_LEFT_RIGHT, tr!(l, "Swap portrait/landscape", "Hoch-/Querformat tauschen"), true).clicked() {
                     std::mem::swap(&mut p.picture_width, &mut p.picture_height);
                 }
             });
@@ -748,7 +749,7 @@ impl App {
                             "PNG or JPEG, grey scale: dark = deep, white = surface. Tiled.",
                             "PNG oder JPEG, Graustufen: dunkel = tief, weiss = Oberfläche. Wird gekachelt."
                         ));
-                    if widgets::icon_button(ui, "🗁", tr!(l, "Choose image…", "Bild wählen…"), true).clicked()
+                    if widgets::icon_button(ui, ph::FOLDER_OPEN, tr!(l, "Choose image…", "Bild wählen…"), true).clicked()
                         && let Some(f) = rfd::FileDialog::new()
                             .add_filter(tr!(l, "Images", "Bilder"), &["png", "jpg", "jpeg"])
                             .pick_file()
@@ -914,7 +915,7 @@ impl App {
         };
         ui.add_enabled_ui(!all_default, |ui| {
             if ui
-                .add(egui::Button::new(RichText::new(tr!(l, "⟲  Reset all settings", "⟲  Alle Einstellungen zurücksetzen")).color(theme::palette(ui.ctx()).muted)).frame(false))
+                .add(egui::Button::new(RichText::new(tr!(l, format!("{}  Reset all settings", ph::ARROW_COUNTER_CLOCKWISE), format!("{}  Alle Einstellungen zurücksetzen", ph::ARROW_COUNTER_CLOCKWISE))).color(theme::palette(ui.ctx()).muted)).frame(false))
                 .on_hover_text(tr!(l, "Restore the defaults of all sections", "Standardwerte aller Bereiche wiederherstellen"))
                 .clicked()
             {
@@ -1063,7 +1064,7 @@ impl App {
                     ui.label(RichText::new(tr!(l, "Generating preview…", "Vorschau wird erzeugt…")).color(pal.muted));
                 }
                 Some(e) => {
-                    ui.label(RichText::new("⚠").size(30.0).color(pal.error));
+                    ui.label(RichText::new(ph::WARNING).size(30.0).color(pal.error));
                     ui.add_space(SP_S);
                     ui.label(RichText::new(tr!(l, "This frame cannot be generated", "Dieser Rahmen kann nicht erzeugt werden")).heading().color(pal.text));
                     ui.add_space(SP_XS);
@@ -1288,7 +1289,7 @@ impl App {
                 |ui| {
                     let w = &mut ui.visuals_mut().widgets;
                     w.inactive.weak_bg_fill = pal.bg;
-                    ui.add_enabled(moved, egui::Button::new(tr!(l, "⟲  Reset view", "⟲  Ansicht zurücksetzen")))
+                    ui.add_enabled(moved, egui::Button::new(tr!(l, format!("{}  Reset view", ph::ARROW_COUNTER_CLOCKWISE), format!("{}  Ansicht zurücksetzen", ph::ARROW_COUNTER_CLOCKWISE))))
                         .on_hover_text(tr!(
                             l,
                             "Restore the initial rotation and zoom (or double-click the view)",
@@ -1318,7 +1319,7 @@ impl App {
                     "Write the STL files and the assembly instructions to the output folder (Ctrl+E)",
                     "STL-Dateien und Montageanleitung in den Zielordner schreiben (Ctrl+E)"
                 );
-                if widgets::primary_button(ui, tr!(l, "Export STL files", "STL-Dateien exportieren"), ready)
+                if widgets::primary_button(ui, &tr!(l, format!("{}  Export STL files", ph::DOWNLOAD_SIMPLE), format!("{}  STL-Dateien exportieren", ph::DOWNLOAD_SIMPLE)), ready)
                     .on_hover_text(export_tip)
                     .on_disabled_hover_text(tr!(l, "Waiting for the preview…", "Warten auf die Vorschau…"))
                     .clicked()
@@ -1330,7 +1331,7 @@ impl App {
                 // open in slicer: split button (action + choice of slicer)
                 ui.spacing_mut().item_spacing.x = 0.0;
                 let menu = ui.add(
-                    egui::Button::new(RichText::new("⏷").size(11.0)).corner_radius(egui::CornerRadius {
+                    egui::Button::new(RichText::new(ph::CARET_DOWN).size(12.0)).corner_radius(egui::CornerRadius {
                         nw: 0,
                         sw: 0,
                         ne: R_CONTROL,
@@ -1357,7 +1358,7 @@ impl App {
                 let rounded_left = egui::CornerRadius { nw: R_CONTROL, sw: R_CONTROL, ne: 0, se: 0 };
                 match self.slicer.clone() {
                     Some(s) => {
-                        let text = tr!(l, format!("▶  Open in {}", s.name), format!("▶  In {} öffnen", s.name));
+                        let text = tr!(l, format!("{}  Open in {}", ph::ARROW_SQUARE_OUT, s.name), format!("{}  In {} öffnen", ph::ARROW_SQUARE_OUT, s.name));
                         if ui
                             .add_enabled(ready, egui::Button::new(text).corner_radius(rounded_left).min_size(vec2(0.0, 30.0)))
                             .on_hover_text(tr!(
@@ -1393,7 +1394,7 @@ impl App {
                     let w = (ui.available_width() - CONTROL_H - SP_S).max(80.0);
                     ui.add(egui::TextEdit::singleline(&mut self.output_dir).desired_width(w).margin(vec2(8.0, 5.0)))
                         .on_hover_text(tr!(l, "Folder the files are written to", "Ordner, in den die Dateien geschrieben werden"));
-                    if widgets::icon_button(ui, "🗁", tr!(l, "Choose output folder…", "Zielordner wählen…"), true).clicked() {
+                    if widgets::icon_button(ui, ph::FOLDER_OPEN, tr!(l, "Choose output folder…", "Zielordner wählen…"), true).clicked() {
                         self.run(Cmd::ChooseFolder, ui.ctx());
                     }
                 });
@@ -1437,7 +1438,7 @@ impl App {
                                 ui.set_width(text_w);
                                 ui.add(egui::Label::new(RichText::new(&t.text).color(pal.text)).wrap());
                             });
-                            close = widgets::icon_button(ui, "×", "", true).clicked();
+                            close = widgets::icon_button(ui, ph::X, "", true).clicked();
                         });
                     });
             });
