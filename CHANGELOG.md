@@ -5,8 +5,19 @@
 ### Added
 - "Reset view" button in the top right corner of the 3D preview (or double-click the view) restores the initial rotation and zoom.
 
+- Texture drop-down with a swatch of every pattern; the selected pattern is shown with a thumbnail and a larger preview below.
+- Frame shape, edge profile, hanger, stand and joint type are chosen from small pictures instead of lists.
+- Light and dark appearance (follows the system by default; can be chosen in the top right corner next to the language).
+- Summary above the preview with the key dimensions (outer size, depth, visible window, rebate, number of parts); further notes can be folded away.
+- "Generating…" indicator while a larger design is being calculated, and a short confirmation after export and save.
+
 ### Changed
+- Redesigned user interface: one warm accent colour taken from the wood of the preview, collapsible settings sections with aligned values and units, a dot and reset button (⟲) on sections that differ from the defaults, warnings in clearly marked yellow boxes, parts as tabs above the preview and "Export STL files" as the one prominent button at the bottom right.
+- The language switch moved to the top right corner.
 - A failed export names the output folder in the error message.
+
+### Fixed
+- A design error (e.g. frame too narrow) no longer disappears after a moment and leaves an endless spinner; it stays visible until the settings are fixed.
 - Hidden keys are now springy and tapered: the key and its recess taper by about 4°, and each key head has a slot so it springs in. The heads are slightly wider than the recess, so the key wedges in, presses on the dovetail flanks and pulls the mitres tight. The keys are exported wide side down; press them in narrow side first.
 - The visible (wide) side of each hidden key is marked with a debossed "T" (top), so it is clear which way round the key goes in.
 

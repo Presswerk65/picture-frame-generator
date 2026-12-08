@@ -748,13 +748,12 @@ impl App {
                             "PNG or JPEG, grey scale: dark = deep, white = surface. Tiled.",
                             "PNG oder JPEG, Graustufen: dunkel = tief, weiss = Oberfläche. Wird gekachelt."
                         ));
-                    if widgets::icon_button(ui, "🗁", tr!(l, "Choose image…", "Bild wählen…"), true).clicked() {
-                        if let Some(f) = rfd::FileDialog::new()
+                    if widgets::icon_button(ui, "🗁", tr!(l, "Choose image…", "Bild wählen…"), true).clicked()
+                        && let Some(f) = rfd::FileDialog::new()
                             .add_filter(tr!(l, "Images", "Bilder"), &["png", "jpg", "jpeg"])
                             .pick_file()
-                        {
-                            p.texture_image = f.to_string_lossy().into_owned();
-                        }
+                    {
+                        p.texture_image = f.to_string_lossy().into_owned();
                     }
                 });
             }
@@ -931,18 +930,18 @@ impl App {
 
     fn update_design(&mut self, ctx: &egui::Context) {
         // collect a finished job
-        if let Some(job) = &self.job {
-            if let Ok((res, ms)) = job.rx.try_recv() {
-                let job = self.job.take().unwrap();
-                if let Ok(d) = &res {
-                    if self.selected >= d.parts.len() {
-                        self.selected = 0;
-                    }
-                }
-                self.result = Some(res);
-                self.result_params = Some(job.params);
-                self.gen_ms = ms;
+        if let Some(job) = &self.job
+            && let Ok((res, ms)) = job.rx.try_recv()
+        {
+            let job = self.job.take().unwrap();
+            if let Ok(d) = &res
+                && self.selected >= d.parts.len()
+            {
+                self.selected = 0;
             }
+            self.result = Some(res);
+            self.result_params = Some(job.params);
+            self.gen_ms = ms;
         }
         // start a new job when the parameters have changed
         let up_to_date = self.result_params.as_ref() == Some(&self.p);
@@ -1425,11 +1424,20 @@ impl App {
                 widgets::card_frame(ctx)
                     .inner_margin(Margin { left: 12, right: 6, top: 8, bottom: 8 })
                     .show(ui, |ui| {
-                        ui.set_max_width(420.0);
-                        ui.horizontal(|ui| {
+                        // as wide as the text needs, at most 460 points
+                        let text_w = ui
+                            .painter()
+                            .layout_no_wrap(t.text.clone(), FontId::proportional(theme::TEXT_BODY), pal.text)
+                            .size()
+                            .x;
+                        let text_w = text_w.clamp(120.0, 400.0);
+                        ui.horizontal_top(|ui| {
                             ui.label(RichText::new(icon).color(fg).size(15.0));
-                            ui.add(egui::Label::new(RichText::new(&t.text).color(pal.text)).wrap());
-                            close = widgets::icon_button(ui, "🗙", "", true).clicked();
+                            ui.allocate_ui(vec2(text_w, 0.0), |ui| {
+                                ui.set_width(text_w);
+                                ui.add(egui::Label::new(RichText::new(&t.text).color(pal.text)).wrap());
+                            });
+                            close = widgets::icon_button(ui, "×", "", true).clicked();
                         });
                     });
             });
