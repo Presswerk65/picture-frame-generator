@@ -30,7 +30,7 @@ pub fn run() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             theme::install(&cc.egui_ctx);
-            Ok(Box::new(App::default()))
+            Ok(Box::new(App::default().restore(cc.storage)))
         }),
     )
 }
@@ -109,7 +109,33 @@ struct App {
     /// configuration as last saved/opened, to detect unsaved changes
     saved: Params,
     title: String,
+    /// undo/redo of the settings: earlier states, undone states and the
+    /// state last recorded (changes are recorded when a drag or text edit ends)
+    undo: Vec<Params>,
+    redo: Vec<Params>,
+    committed: Params,
+    history_focus: Option<egui::Id>,
+    /// recently opened or saved configurations (newest first)
+    recent: Vec<PathBuf>,
 }
+
+/// User interface state kept between runs (window size, theme and folded
+/// sections are kept by eframe/egui themselves).
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
+struct Persisted {
+    params: Option<Params>,
+    saved: Option<Params>,
+    config_path: Option<PathBuf>,
+    output_dir: Option<String>,
+    /// name and command of the selected slicer
+    slicer: Option<(String, Vec<String>)>,
+    recent: Vec<PathBuf>,
+}
+
+const PERSIST_KEY: &str = "picture_frame_generator";
+const MAX_UNDO: usize = 200;
+const MAX_RECENT: usize = 5;
 
 impl Default for App {
     fn default() -> Self {
@@ -145,6 +171,104 @@ impl Default for App {
             slicers,
             status: String::new(),
             toast: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            committed: Params::default(),
+            history_focus: None,
+            recent: Vec::new(),
+        }
+        .with_committed()
+    }
+}
+
+impl App {
+    fn with_committed(mut self) -> Self {
+        self.committed = self.p.clone();
+        self
+    }
+
+    /// Restore the state of the last run.
+    fn restore(mut self, storage: Option<&dyn eframe::Storage>) -> Self {
+        let Some(st) = storage
+            .and_then(|s| s.get_string(PERSIST_KEY))
+            .and_then(|s| serde_json::from_str::<Persisted>(&s).ok())
+        else {
+            return self;
+        };
+        if let Some(p) = st.params {
+            self.p = p;
+            self.saved = st.saved.unwrap_or_else(|| self.p.clone());
+            self.config_path = st.config_path;
+        }
+        if let Some(d) = st.output_dir {
+            self.output_dir = d;
+        }
+        if let Some((name, command)) = st.slicer
+            && !command.is_empty()
+        {
+            let s = Slicer { name, command };
+            if !self.slicers.contains(&s) {
+                self.slicers.push(s.clone());
+            }
+            self.slicer = Some(s);
+        }
+        self.recent = st.recent;
+        self.with_committed()
+    }
+
+    fn persisted(&self) -> Persisted {
+        Persisted {
+            params: Some(self.p.clone()),
+            saved: Some(self.saved.clone()),
+            config_path: self.config_path.clone(),
+            output_dir: Some(self.output_dir.clone()),
+            slicer: self.slicer.as_ref().map(|s| (s.name.clone(), s.command.clone())),
+            recent: self.recent.clone(),
+        }
+    }
+
+    fn add_recent(&mut self, path: &Path) {
+        self.recent.retain(|p| p != path);
+        self.recent.insert(0, path.to_path_buf());
+        self.recent.truncate(MAX_RECENT);
+    }
+
+    /// The settings differ from the last recorded state (the language does not count).
+    fn pending_change(&self) -> bool {
+        let mut cur = self.p.clone();
+        cur.language = self.committed.language;
+        cur != self.committed
+    }
+
+    /// Record a change for undo, unless the user is still dragging or typing
+    /// (`busy`), so that a drag or an edited number is one step.
+    fn record_history(&mut self, busy: bool) {
+        if busy || !self.pending_change() {
+            return;
+        }
+        let cur = self.p.clone();
+        self.undo.push(std::mem::replace(&mut self.committed, cur));
+        if self.undo.len() > MAX_UNDO {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    fn undo(&mut self) {
+        self.record_history(false);
+        if let Some(prev) = self.undo.pop() {
+            let l = self.p.language;
+            self.redo.push(std::mem::replace(&mut self.committed, prev.clone()));
+            self.p = Params { language: l, ..prev };
+        }
+    }
+
+    fn redo(&mut self) {
+        self.record_history(false);
+        if let Some(next) = self.redo.pop() {
+            let l = self.p.language;
+            self.undo.push(std::mem::replace(&mut self.committed, next.clone()));
+            self.p = Params { language: l, ..next };
         }
     }
 }
@@ -163,6 +287,8 @@ enum Cmd {
     Export,
     OpenInSlicer,
     ChooseSlicer,
+    Undo,
+    Redo,
     Quit,
 }
 
@@ -261,6 +387,8 @@ impl App {
                     self.slicer = Some(s);
                 }
             }
+            Cmd::Undo => self.undo(),
+            Cmd::Redo => self.redo(),
             Cmd::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
@@ -277,6 +405,7 @@ impl App {
                 self.p = p;
                 self.saved = self.p.clone();
                 self.config_path = Some(path.to_path_buf());
+                self.add_recent(path);
                 self.selected = 0;
                 self.notify(Tone::Info, tr!(l, format!("Opened {name}."), format!("{name} geöffnet.")));
             }
@@ -301,6 +430,7 @@ impl App {
             Ok(()) => {
                 self.saved = self.p.clone();
                 self.config_path = Some(path.to_path_buf());
+                self.add_recent(path);
                 self.notify(Tone::Success, tr!(l, format!("Saved to {name}."), format!("Gespeichert unter {name}.")));
             }
             Err(e) => self.notify(
@@ -400,10 +530,23 @@ impl App {
         let sc_export = KeyboardShortcut::new(Modifiers::COMMAND, Key::E);
         let sc_quit = KeyboardShortcut::new(Modifiers::COMMAND, Key::Q);
         let sc_slicer = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::E);
+        let sc_undo = KeyboardShortcut::new(Modifiers::COMMAND, Key::Z);
+        let sc_redo = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+        let sc_redo2 = KeyboardShortcut::new(Modifiers::COMMAND, Key::Y);
 
+        // undo/redo of the settings, unless a text field is being edited (it has its own undo)
+        let text_editing = ctx.wants_keyboard_input();
         // keyboard shortcuts (the more specific one first)
         let mut cmd = ctx.input_mut(|i| {
-            [
+            let history: &[(KeyboardShortcut, Cmd)] = if text_editing {
+                &[]
+            } else {
+                &[(sc_redo, Cmd::Redo), (sc_undo, Cmd::Undo), (sc_redo2, Cmd::Redo)]
+            };
+            history
+                .iter()
+                .copied()
+                .chain([
                 (sc_save_as, Cmd::SaveAs),
                 (sc_save, Cmd::Save),
                 (sc_slicer, Cmd::OpenInSlicer),
@@ -411,13 +554,13 @@ impl App {
                 (sc_open, Cmd::Open),
                 (sc_export, Cmd::Export),
                 (sc_quit, Cmd::Quit),
-            ]
-            .into_iter()
+            ])
             .find(|(sc, _)| i.consume_shortcut(sc))
             .map(|(_, c)| c)
         });
 
         let ready = self.export_ready();
+        let (mut open_recent, mut clear_recent) = (None, false);
         let pal = theme::palette(ctx);
         let frame = egui::Frame::new()
             .fill(pal.bg)
@@ -432,6 +575,20 @@ impl App {
                     let mut picked = None;
                     picked = picked.or(item(ui, tr!(l, "New", "Neu"), &sc_new, Cmd::New, true));
                     picked = picked.or(item(ui, tr!(l, "Open…", "Öffnen…"), &sc_open, Cmd::Open, true));
+                    ui.add_enabled_ui(!self.recent.is_empty(), |ui| {
+                        ui.menu_button(tr!(l, "Open recent", "Zuletzt geöffnet"), |ui| {
+                            for path in &self.recent {
+                                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                if ui.button(name).on_hover_text(path.display().to_string()).clicked() {
+                                    open_recent = Some(path.clone());
+                                }
+                            }
+                            ui.separator();
+                            if ui.button(tr!(l, "Clear list", "Liste leeren")).clicked() {
+                                clear_recent = true;
+                            }
+                        });
+                    });
                     ui.separator();
                     picked = picked.or(item(ui, tr!(l, "Save", "Speichern"), &sc_save, Cmd::Save, true));
                     picked = picked.or(item(ui, tr!(l, "Save as…", "Speichern unter…"), &sc_save_as, Cmd::SaveAs, true));
@@ -446,6 +603,18 @@ impl App {
                     }
                     ui.separator();
                     picked = picked.or(item(ui, tr!(l, "Quit", "Beenden"), &sc_quit, Cmd::Quit, true));
+                    if picked.is_some() {
+                        cmd = picked;
+                    }
+                });
+                ui.menu_button(tr!(l, "Edit", "Bearbeiten"), |ui| {
+                    let item = |ui: &mut egui::Ui, text: &str, sc: &KeyboardShortcut, c: Cmd, enabled: bool| {
+                        let b = egui::Button::new(text).shortcut_text(ui.ctx().format_shortcut(sc));
+                        ui.add_enabled(enabled, b).clicked().then_some(c)
+                    };
+                    let can_undo = !self.undo.is_empty() || self.pending_change();
+                    let picked = item(ui, tr!(l, "Undo", "Rückgängig"), &sc_undo, Cmd::Undo, can_undo)
+                        .or(item(ui, tr!(l, "Redo", "Wiederherstellen"), &sc_redo, Cmd::Redo, !self.redo.is_empty()));
                     if picked.is_some() {
                         cmd = picked;
                     }
@@ -484,6 +653,12 @@ impl App {
         });
         if let Some(c) = cmd {
             self.run(c, ctx);
+        }
+        if let Some(path) = open_recent {
+            self.open(&path);
+        }
+        if clear_recent {
+            self.recent.clear();
         }
 
         // window title: file name and unsaved marker
@@ -600,10 +775,10 @@ fn texture_picker(ui: &mut egui::Ui, p: &mut Params, thumbs: &mut Thumbs) {
         .frame(widgets::card_frame(&ctx))
         .show(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            let (tw, sw) = (76.0, 64.0);
+            let (tw, sw) = (82.0, 64.0);
             egui::Grid::new("texture_grid").spacing([6.0, 6.0]).show(ui, |ui| {
                 for (i, t) in Texture::ALL.into_iter().enumerate() {
-                    let (r, tr_) = ui.allocate_exact_size(vec2(tw, sw + 30.0), Sense::click());
+                    let (r, tr_) = ui.allocate_exact_size(vec2(tw, sw + 26.0), Sense::click());
                     let sel = p.texture == t;
                     if tr_.hovered() || sel {
                         let bg = if sel { pal.accent_tint } else { pal.raised_hover };
@@ -617,12 +792,15 @@ fn texture_picker(ui: &mut egui::Ui, p: &mut Params, thumbs: &mut Thumbs) {
                     }
                     let name = t.name(l);
                     let short = name.split(" (").next().unwrap_or(name).trim_end_matches('…');
-                    let galley = ui.painter().layout(
-                        short.to_string(),
-                        FontId::proportional(theme::TEXT_SMALL),
-                        if sel { pal.accent_fg } else { pal.text },
-                        tw - 4.0,
-                    );
+                    // one line; long (German) names get a slightly smaller font
+                    let color = if sel { pal.accent_fg } else { pal.text };
+                    let layout = |size: f32| {
+                        ui.painter().layout_no_wrap(short.to_string(), FontId::proportional(size), color)
+                    };
+                    let mut galley = layout(theme::TEXT_SMALL);
+                    if galley.size().x > tw - 6.0 {
+                        galley = layout((theme::TEXT_SMALL * (tw - 6.0) / galley.size().x).max(9.0));
+                    }
                     let gp = pos2(r.center().x - galley.size().x / 2.0, sr.bottom() + 4.0);
                     ui.painter().galley(gp, galley, pal.text);
                     widgets::focus_ring(ui, &tr_, R_CARD);
@@ -1562,6 +1740,50 @@ impl App {
     }
 }
 
+impl App {
+    /// Drag and drop of a configuration file onto the window.
+    fn drop_ui(&mut self, ctx: &egui::Context, area: Rect) {
+        let l = self.p.language;
+        let (hovering, dropped) = ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone()));
+        if let Some(path) = dropped.iter().find_map(|f| f.path.clone()) {
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")) {
+                self.open(&path);
+            } else {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                self.notify(
+                    Tone::Error,
+                    format!(
+                        "{}: {name}",
+                        tr!(l, "Only configurations (.json) can be opened", "Nur Konfigurationen (.json) können geöffnet werden")
+                    ),
+                );
+            }
+        }
+        if !hovering {
+            return;
+        }
+        let pal = theme::palette(ctx);
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop")));
+        let r = area.shrink(10.0);
+        painter.rect_filled(ctx.content_rect(), 0.0, pal.bg.gamma_multiply(0.82));
+        painter.rect(r, R_PANEL, pal.accent_tint.gamma_multiply(0.25), Stroke::new(2.0_f32, pal.accent), egui::StrokeKind::Inside);
+        painter.text(
+            r.center() - vec2(0.0, 18.0),
+            egui::Align2::CENTER_CENTER,
+            ph::FILE_ARROW_DOWN,
+            egui::FontId::proportional(40.0),
+            pal.accent,
+        );
+        painter.text(
+            r.center() + vec2(0.0, 22.0),
+            egui::Align2::CENTER_CENTER,
+            tr!(l, "Drop a configuration (.json) to open it", "Konfiguration (.json) hier ablegen, um sie zu öffnen"),
+            theme::semibold(theme::TEXT_HEADING),
+            pal.text,
+        );
+    }
+}
+
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.update_design(ctx);
@@ -1599,7 +1821,15 @@ impl eframe::App for App {
                     Ok(d) => {
                         self.summary_ui(ui, d);
                         ui.add_space(SP_M);
-                        egui::ScrollArea::horizontal().id_salt("parts").show(ui, |ui| ui.horizontal(|ui| {
+                        let strip = egui::Id::new("parts_strip");
+                        let jump: Option<f32> = ctx.data_mut(|m| m.remove_temp(strip));
+                        let mut area = egui::ScrollArea::horizontal().id_salt("parts").scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                        );
+                        if let Some(x) = jump {
+                            area = area.horizontal_scroll_offset(x);
+                        }
+                        let out = area.show(ui, |ui| ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                             if widgets::pill(ui, self.show_assembly, tr!(l, "Complete frame", "Kompletter Rahmen"), "")
                                 .on_hover_text(tr!(
@@ -1626,6 +1856,13 @@ impl eframe::App for App {
                                 }
                             }
                         }));
+                        let (x, max) = (out.state.offset.x, out.content_size.x - out.inner_rect.width());
+                        let shown = Rect::from_min_size(out.inner_rect.min, vec2(out.inner_rect.width(), out.content_size.y));
+                        let step = widgets::scroll_fades(ui, strip, shown, x > 1.0, x < max - 1.0);
+                        if step != 0.0 {
+                            ctx.data_mut(|m| m.insert_temp(strip, (x + step).clamp(0.0, max.max(0.0))));
+                            ctx.request_repaint();
+                        }
                         ui.add_space(SP_S);
                     }
                 }
@@ -1648,6 +1885,20 @@ impl eframe::App for App {
             });
         let anchor = central.response.rect.right_bottom() - vec2(28.0, 50.0);
         self.toast_ui(ctx, anchor);
+        self.drop_ui(ctx, central.response.rect);
+
+        // a drag or the editing of one field is one undo step; moving the
+        // keyboard focus to another field ends the step
+        let focus = ctx.memory(|m| m.focused());
+        let typing = ctx.wants_keyboard_input() && focus == self.history_focus;
+        self.history_focus = focus;
+        self.record_history(ctx.input(|i| i.pointer.any_down()) || typing);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if let Ok(s) = serde_json::to_string(&self.persisted()) {
+            storage.set_string(PERSIST_KEY, s);
+        }
     }
 }
 
@@ -1685,6 +1936,76 @@ mod tests {
         assert_eq!(other.toast.as_ref().map(|t| t.tone), Some(Tone::Error));
         assert_eq!(other.p.picture_width, 123.0);
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn undo_redo_history() {
+        let mut app = App::default();
+        let w0 = app.p.picture_width;
+        // a drag: many intermediate values while busy, one step at the end
+        for w in [w0 + 1.0, w0 + 2.0, w0 + 3.0] {
+            app.p.picture_width = w;
+            app.record_history(true);
+        }
+        app.record_history(false);
+        assert_eq!(app.undo.len(), 1);
+        app.p.with_glass = !app.p.with_glass;
+        app.record_history(false);
+        assert_eq!(app.undo.len(), 2);
+        // a language switch is not a step and survives undo
+        app.p.language = Language::German;
+        app.record_history(false);
+        assert_eq!(app.undo.len(), 2);
+
+        app.undo();
+        assert_eq!(app.p.picture_width, w0 + 3.0);
+        assert_eq!(app.p.with_glass, App::default().p.with_glass);
+        assert_eq!(app.p.language, Language::German);
+        app.undo();
+        assert_eq!(app.p.picture_width, w0);
+        app.undo(); // nothing left
+        assert_eq!(app.p.picture_width, w0);
+        app.redo();
+        app.redo();
+        assert_eq!(app.p.picture_width, w0 + 3.0);
+        assert_ne!(app.p.with_glass, App::default().p.with_glass);
+
+        // a new change after undo discards the redo states
+        app.undo();
+        app.p.picture_height += 5.0;
+        app.record_history(false);
+        assert!(app.redo.is_empty());
+        // a change not yet recorded is undone too
+        app.p.picture_height += 5.0;
+        app.undo();
+        assert_eq!(app.p.picture_height, App::default().p.picture_height + 5.0);
+    }
+
+    #[test]
+    fn recent_files() {
+        let mut app = App::default();
+        for i in 0..7 {
+            app.add_recent(Path::new(&format!("/x/{i}.json")));
+        }
+        app.add_recent(Path::new("/x/3.json"));
+        assert_eq!(app.recent.len(), MAX_RECENT);
+        assert_eq!(app.recent[0], Path::new("/x/3.json"));
+        assert_eq!(app.recent[1], Path::new("/x/6.json"));
+    }
+
+    #[test]
+    fn persisted_state_round_trip() {
+        let mut app = App::default();
+        app.p.picture_width = 222.0;
+        app.output_dir = "/tmp/frames".into();
+        app.add_recent(Path::new("/x/a.json"));
+        let json = serde_json::to_string(&app.persisted()).unwrap();
+        let st: Persisted = serde_json::from_str(&json).unwrap();
+        assert_eq!(st.params.map(|p| p.picture_width), Some(222.0));
+        assert_eq!(st.output_dir.as_deref(), Some("/tmp/frames"));
+        assert_eq!(st.recent, vec![PathBuf::from("/x/a.json")]);
+        // an older or broken state is ignored
+        assert!(serde_json::from_str::<Persisted>("{}").is_ok());
     }
 
     #[test]

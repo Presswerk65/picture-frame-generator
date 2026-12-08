@@ -406,6 +406,47 @@ pub fn pill(ui: &mut Ui, selected: bool, text: &str, sub: &str) -> Response {
     resp
 }
 
+/// Fade out the edges of a horizontally scrolled strip where more content is
+/// hidden, with a small arrow button there. Returns the scroll step asked for
+/// by clicking an arrow (negative: to the left).
+pub fn scroll_fades(ui: &Ui, id: egui::Id, rect: Rect, left: bool, right: bool) -> f32 {
+    let pal = theme::palette(ui.ctx());
+    let painter = ui.painter().with_clip_rect(rect.expand(1.0));
+    let w = 56.0;
+    let mut step = 0.0;
+    for (show, dir) in [(left, -1.0_f32), (right, 1.0)] {
+        if !show {
+            continue;
+        }
+        let (outer_x, inner_x) =
+            if dir < 0.0 { (rect.left(), rect.left() + w) } else { (rect.right(), rect.right() - w) };
+        let mut mesh = egui::Mesh::default();
+        let clear = pal.bg.gamma_multiply(0.0);
+        let solid = pal.bg;
+        let (y0, y1) = (rect.top(), rect.bottom());
+        // solid at the edge, transparent towards the inside
+        mesh.colored_vertex(pos2(outer_x, y0), solid);
+        mesh.colored_vertex(pos2(outer_x, y1), solid);
+        mesh.colored_vertex(pos2(inner_x, y0), clear);
+        mesh.colored_vertex(pos2(inner_x, y1), clear);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(1, 2, 3);
+        painter.add(Shape::mesh(mesh));
+
+        let c = pos2(outer_x - dir * 14.0, rect.center().y);
+        let r = Rect::from_center_size(c, vec2(24.0, 24.0));
+        let resp = ui.interact(r, id.with(dir < 0.0), Sense::click());
+        let (fill, fg) = if resp.hovered() { (pal.raised_hover, pal.text) } else { (pal.raised, pal.muted) };
+        painter.circle(c, 11.0, fill, Stroke::new(1.0_f32, pal.stroke));
+        let icon = if dir < 0.0 { ph::CARET_LEFT } else { ph::CARET_RIGHT };
+        painter.text(c, Align2::CENTER_CENTER, icon, FontId::proportional(13.0), fg);
+        if resp.clicked() {
+            step = dir * rect.width() * 0.6;
+        }
+    }
+    step
+}
+
 // ---------------------------------------------------------------------------
 // Feedback
 // ---------------------------------------------------------------------------

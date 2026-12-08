@@ -10,11 +10,19 @@
 - Light and dark appearance (follows the system by default; can be chosen in the top right corner next to the language).
 - Summary above the preview with the key dimensions (outer size, depth, visible window, rebate, number of parts); further notes can be folded away.
 - "Generating…" indicator while a larger design is being calculated, and a short confirmation after export and save.
+- Undo and redo of setting changes (Edit menu, Ctrl+Z and Ctrl+Shift+Z or Ctrl+Y). Dragging a value or typing into a field counts as one step.
+- "Open recent" in the File menu with the last five opened or saved configurations.
+- A configuration file (.json) can be dragged onto the window to open it.
+- The window size, light/dark choice, folded sections, output folder, chosen slicer and the last settings are kept for the next start ("New" still starts from the defaults).
 
 ### Changed
 - Redesigned user interface: one warm accent colour taken from the wood of the preview, collapsible settings sections with aligned values and units, a dot and reset button (⟲) on sections that differ from the defaults, warnings in clearly marked yellow boxes, parts as tabs above the preview and "Export STL files" as the one prominent button at the bottom right.
 - The language switch moved to the top right corner.
 - A failed export names the output folder in the error message.
+- The 3D preview fits the part to the view, is lit by a key and a fill light, shows the print bed as a plate with a 10 mm grid and is drawn smoothed (anti-aliased) as soon as the view stops moving.
+- New typeface (Inter, embedded) with semibold headings, and clearer icons (Phosphor).
+- Parts that do not fit into the part strip above the preview are hinted at by faded edges with arrow buttons.
+- Light appearance: selected items are marked with an accent outline, clearly different from the yellow warnings.
 
 ### Fixed
 - A design error (e.g. frame too narrow) no longer disappears after a moment and leaves an endless spinner; it stays visible until the settings are fixed.
