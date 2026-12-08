@@ -999,18 +999,54 @@ impl App {
         let notes = d.info.get(2..).unwrap_or_default();
         if !notes.is_empty() {
             ui.add_space(SP_XS);
-            for n in notes {
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(RichText::new("•").color(pal.faint));
-                    ui.add(egui::Label::new(RichText::new(n).color(pal.muted)).wrap());
-                });
+            // many notes (split frames) are folded by default to keep room for the preview
+            let id = ui.make_persistent_id(("notes", notes.len() > 3));
+            let mut state =
+                egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, notes.len() <= 3);
+            let n = notes.len();
+            let title = tr!(l, format!("Notes ({n})"), format!("Hinweise ({n})"));
+            let galley = ui.painter().layout_no_wrap(title, FontId::proportional(theme::TEXT_BODY), pal.muted);
+            let (r, resp) = ui.allocate_exact_size(vec2(galley.size().x + 20.0, 20.0), Sense::click());
+            let color = if resp.hovered() { pal.text } else { pal.muted };
+            widgets::chevron(ui.painter(), pos2(r.left() + 5.0, r.center().y), state.openness(ui.ctx()), color);
+            ui.painter().galley(pos2(r.left() + 16.0, r.center().y - galley.size().y / 2.0), galley, color);
+            widgets::focus_ring(ui, &resp, R_CONTROL);
+            if resp.clicked() {
+                state.toggle(ui);
             }
+            state.show_body_unindented(ui, |ui| {
+                for n in notes {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("•").color(pal.faint));
+                        ui.add(egui::Label::new(RichText::new(n).color(pal.muted)).wrap());
+                    });
+                }
+            });
         }
         for w in &d.warnings {
             ui.add_space(SP_XS);
             widgets::banner(ui, Tone::Warning, w);
         }
+    }
+
+    /// "Generating…" indicator in the top left corner of the viewport (only
+    /// for jobs that take a noticeable time).
+    fn generating_pill(&self, ui: &mut egui::Ui, rect: Rect) {
+        if !self.generating() {
+            return;
+        }
+        let l = self.p.language;
+        let pal = theme::palette(ui.ctx());
+        let painter = ui.painter();
+        let text = tr!(l, "Generating…", "Wird erzeugt…");
+        let galley = painter.layout_no_wrap(text.into(), FontId::proportional(theme::TEXT_BODY), pal.text);
+        let pr = Rect::from_min_size(rect.left_top() + vec2(SP_M, SP_M), vec2(galley.size().x + 42.0, 28.0));
+        painter.rect(pr, R_CARD, pal.bg, Stroke::new(1.0_f32, pal.stroke), StrokeKind::Inside);
+        painter.galley(pos2(pr.left() + 32.0, pr.center().y - galley.size().y / 2.0), galley, pal.text);
+        let sr = Rect::from_center_size(pos2(pr.left() + 16.0, pr.center().y), Vec2::splat(14.0));
+        ui.put(sr, egui::Spinner::new().size(14.0).color(pal.accent_fg));
     }
 
     /// Centred message in the viewport area (loading, error).
@@ -1038,6 +1074,9 @@ impl App {
                 }
             }
         });
+        if err.is_some() {
+            self.generating_pill(ui, rect);
+        }
         ui.allocate_rect(rect, Sense::hover());
     }
 
@@ -1237,17 +1276,7 @@ impl App {
             pal.faint,
         );
 
-        // generating indicator (only for jobs that take a noticeable time)
-        if self.generating() {
-            let pr = Rect::from_min_size(rect.left_top() + vec2(SP_M, SP_M), vec2(132.0, 28.0));
-            let text = tr!(l, "Generating…", "Wird erzeugt…");
-            let galley = painter.layout_no_wrap(text.into(), FontId::proportional(theme::TEXT_BODY), pal.text);
-            let pr = Rect::from_min_size(pr.min, vec2(galley.size().x + 42.0, 28.0));
-            painter.rect(pr, R_CARD, pal.bg, Stroke::new(1.0_f32, pal.stroke), StrokeKind::Inside);
-            painter.galley(pos2(pr.left() + 32.0, pr.center().y - galley.size().y / 2.0), galley, pal.text);
-            let sr = Rect::from_center_size(pos2(pr.left() + 16.0, pr.center().y), Vec2::splat(14.0));
-            ui.put(sr, egui::Spinner::new().size(14.0).color(pal.accent_fg));
-        }
+        self.generating_pill(ui, rect);
 
         // reset the camera: button in the top right corner or double click
         let moved = (self.yaw, self.pitch, self.zoom) != VIEW_DEFAULT;
@@ -1449,7 +1478,7 @@ impl eframe::App for App {
                     Ok(d) => {
                         self.summary_ui(ui, d);
                         ui.add_space(SP_M);
-                        ui.horizontal_wrapped(|ui| {
+                        egui::ScrollArea::horizontal().id_salt("parts").show(ui, |ui| ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                             if widgets::pill(ui, self.show_assembly, tr!(l, "Complete frame", "Kompletter Rahmen"), "")
                                 .on_hover_text(tr!(
@@ -1475,11 +1504,14 @@ impl eframe::App for App {
                                     self.show_assembly = false;
                                 }
                             }
-                        });
+                        }));
                         ui.add_space(SP_S);
                     }
                 }
-                if let Some(Ok(d)) = self.result.take() {
+                // (take the design out only if it is one: an error must stay to be shown)
+                if matches!(self.result, Some(Ok(_)))
+                    && let Some(Ok(d)) = self.result.take()
+                {
                     if self.show_assembly {
                         let items: Vec<(&Mesh, [u8; 3])> =
                             d.assembly.iter().map(|(m, c)| (m, *c)).collect();
