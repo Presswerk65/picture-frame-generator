@@ -236,7 +236,6 @@ pub fn section(
     focus_ring(ui, &resp, R_CONTROL);
     resp.widget_info(|| WidgetInfo::labeled(WidgetType::CollapsingHeader, true, title));
 
-    let mut reset = false;
     if modified {
         // small accent dot: this section differs from the defaults
         ui.painter().circle_filled(
@@ -244,9 +243,22 @@ pub fn section(
             2.5,
             pal.accent_fg,
         );
-        let br = Rect::from_center_size(rect.right_center() - vec2(12.0, 0.0), Vec2::splat(CONTROL_H - 2.0));
-        reset = ui.put(br, |ui: &mut Ui| icon_button(ui, "⟲", reset_tip, true)).clicked();
     }
+    // The reset button is only shown when there is something to reset. Its
+    // place is always allocated, so the ids of the widgets below stay the
+    // same (otherwise a field being edited would lose the keyboard focus
+    // as soon as its section becomes modified).
+    let br = Rect::from_center_size(rect.right_center() - vec2(12.0, 0.0), Vec2::splat(CONTROL_H - 2.0));
+    let reset = ui
+        .put(br, |ui: &mut Ui| {
+            if modified {
+                icon_button(ui, "⟲", reset_tip, true)
+            } else {
+                ui.allocate_exact_size(br.size(), Sense::hover()).1
+            }
+        })
+        .clicked()
+        && modified;
 
     state.show_body_unindented(ui, |ui| {
         ui.add_space(2.0);
@@ -527,30 +539,39 @@ pub mod icons {
         }
     }
 
-    /// Cross-section of the rail; the profiled front outer edge top left.
+    /// Cross-section of the rail (front up, outer edge left, rebate bottom
+    /// right); the profiled front outer edge is top left.
     pub fn profile(pr: Profile) -> impl Fn(&Painter, Rect, &Ink) {
         move |p, r, ink| {
-            let b = fit(r, 28.0, 18.0);
+            let b = fit(r, 30.0, 20.0);
             let (x0, y0, x1, y1) = (b.left(), b.top(), b.right(), b.bottom());
+            let (nx, ny) = (x1 - 11.0, y1 - 7.0); // corner of the rebate
             let k = 9.0;
-            let mut pts = vec![pos2(x0, y1)];
+            let mut edge = vec![];
             match pr {
-                Profile::Flat => pts.push(pos2(x0, y0)),
+                Profile::Flat => edge.push(pos2(x0, y0)),
                 Profile::Chamfer => {
-                    pts.push(pos2(x0, y0 + k));
-                    pts.push(pos2(x0 + k, y0));
+                    edge.push(pos2(x0, y0 + k));
+                    edge.push(pos2(x0 + k, y0));
                 }
                 Profile::Round => {
                     let c = pos2(x0 + k, y0 + k);
                     for i in 0..=8 {
                         let a = PI + FRAC_PI_2 * i as f32 / 8.0;
-                        pts.push(c + vec2(a.cos(), a.sin()) * k);
+                        edge.push(c + vec2(a.cos(), a.sin()) * k);
                     }
                 }
             }
-            pts.push(pos2(x1, y0));
-            pts.push(pos2(x1, y1));
-            p.add(Shape::convex_polygon(pts, ink.fill, Stroke::new(1.5_f32, ink.fg)));
+            // fill: upper part (with the profile) and lower left part
+            let mut upper = vec![pos2(x0, ny)];
+            upper.extend(edge.iter().copied());
+            upper.extend([pos2(x1, y0), pos2(x1, ny)]);
+            p.add(Shape::convex_polygon(upper, ink.fill, Stroke::NONE));
+            p.rect_filled(Rect::from_min_max(pos2(x0, ny), pos2(nx, y1)), 0.0, ink.fill);
+            let mut outline = vec![pos2(x0, y1)];
+            outline.extend(edge);
+            outline.extend([pos2(x1, y0), pos2(x1, ny), pos2(nx, ny), pos2(nx, y1)]);
+            p.add(Shape::closed_line(outline, Stroke::new(1.5_f32, ink.fg)));
         }
     }
 
@@ -596,19 +617,21 @@ pub mod icons {
         }
     }
 
-    /// Corner of a mitred frame (two arms) with the joint drawn in.
-    fn mitre_corner(p: &Painter, r: Rect, ink: &Ink) -> (Pos2, Pos2) {
+    /// Corner of a mitred frame (two arms), optionally pulled apart along
+    /// the mitre normal; returns the ends of the mitre line of the top arm.
+    fn mitre_corner(p: &Painter, r: Rect, ink: &Ink, gap: f32) -> (Pos2, Pos2) {
         let b = fit(r, 28.0, 26.0);
-        let t = 10.0;
+        let t = 11.0;
         let (x0, y0, x1, y1) = (b.left(), b.top(), b.right(), b.bottom());
         let s = Stroke::new(1.5_f32, ink.fg);
+        let n = vec2(1.0, -1.0).normalized() * gap / 2.0;
         p.add(Shape::convex_polygon(
-            vec![pos2(x0, y0), pos2(x1, y0), pos2(x1, y0 + t), pos2(x0 + t, y0 + t)],
+            vec![pos2(x0, y0) + n, pos2(x1, y0) + n, pos2(x1, y0 + t) + n, pos2(x0 + t, y0 + t) + n],
             ink.fill,
             s,
         ));
         p.add(Shape::convex_polygon(
-            vec![pos2(x0, y0), pos2(x0 + t, y0 + t), pos2(x0 + t, y1), pos2(x0, y1)],
+            vec![pos2(x0, y0) - n, pos2(x0 + t, y0 + t) - n, pos2(x0 + t, y1) - n, pos2(x0, y1) - n],
             ink.fill,
             s,
         ));
@@ -618,28 +641,28 @@ pub mod icons {
     pub fn joint(j: Joint) -> impl Fn(&Painter, Rect, &Ink) {
         move |p, r, ink| match j {
             Joint::Dovetail => {
-                let b = fit(r, 30.0, 12.0);
+                let b = fit(r, 30.0, 14.0);
                 let s = Stroke::new(1.5_f32, ink.fg);
                 p.rect(b, 1.0, ink.fill, s, eframe::egui::StrokeKind::Inside);
-                let (m, t, bo, c) = (b.center().x - 3.0, b.top(), b.bottom(), b.center().y);
+                let (m, t, bo, c) = (b.center().x - 4.0, b.top(), b.bottom(), b.center().y);
                 p.add(Shape::line(
                     vec![
                         pos2(m, t),
-                        pos2(m, c - 1.5),
-                        pos2(m + 6.0, c - 4.0),
-                        pos2(m + 6.0, c + 4.0),
-                        pos2(m, c + 1.5),
+                        pos2(m, c - 2.0),
+                        pos2(m + 7.0, c - 5.0),
+                        pos2(m + 7.0, c + 5.0),
+                        pos2(m, c + 2.0),
                         pos2(m, bo),
                     ],
                     s,
                 ));
             }
             Joint::HiddenKey => {
-                let (a, b) = mitre_corner(p, r, ink);
-                let c = a + (b - a) * 0.5;
+                let (a, b) = mitre_corner(p, r, ink, 0.0);
+                let c = a + (b - a) * 0.55;
                 let d = (b - a).normalized();
                 let n = vec2(d.x, -d.y);
-                let (len, wide, narrow) = (5.5, 3.2, 1.2);
+                let (len, wide, narrow) = (6.5, 3.6, 1.3);
                 for sgn in [1.0, -1.0] {
                     p.add(Shape::convex_polygon(
                         vec![
@@ -654,12 +677,13 @@ pub mod icons {
                 }
             }
             Joint::Dowel => {
-                let (a, b) = mitre_corner(p, r, ink);
+                // mitre pulled apart, pins bridging the gap
+                let (a, b) = mitre_corner(p, r, ink, 5.0);
                 let d = (b - a).normalized();
                 let n = vec2(d.x, -d.y);
-                for f in [0.3, 0.72] {
+                for f in [0.35, 0.8] {
                     let c = a + (b - a) * f;
-                    p.line_segment([c - n * 4.0, c + n * 4.0], Stroke::new(2.5_f32, ink.fg));
+                    p.line_segment([c - n * 5.0, c + n * 5.0], Stroke::new(2.5_f32, ink.fg));
                 }
             }
         }

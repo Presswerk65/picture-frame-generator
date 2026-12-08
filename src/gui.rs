@@ -893,18 +893,16 @@ impl App {
             row_caption(ui, tr!(l, "Joint type", "Verbindungsart"), Some(p.joint.name(l)), joint_tip, |ui| {
                 widgets::tiles(ui, &mut p.joint, &opts);
             });
-            row(ui, "", "", |ui| {
-                ui.checkbox(
-                    &mut p.always_split,
-                    tr!(l, "Always split frame (4 pieces)", "Rahmen immer teilen (4 Teile)"),
-                )
-                .on_hover_text(tr!(
-                    l,
-                    "Split the frame into at least 4 pieces even if it would fit on the bed \
-                     (dovetail: one per side centre, mitre joints: 4 bars)",
-                    "Rahmen auch dann in mindestens 4 Teile teilen, wenn er aufs Druckbett passen würde \
-                     (Schwalbenschwanz: in den Seitenmitten, Gehrung: 4 Leisten)"
-                ));
+            let split_tip = tr!(
+                l,
+                "Split the frame into at least 4 pieces even if it would fit on the bed \
+                 (dovetail: one per side centre, mitre joints: 4 bars)",
+                "Rahmen auch dann in mindestens 4 Teile teilen, wenn er aufs Druckbett passen würde \
+                 (Schwalbenschwanz: in den Seitenmitten, Gehrung: 4 Leisten)"
+            );
+            row(ui, tr!(l, "Split frame", "Rahmen teilen"), split_tip, |ui| {
+                ui.checkbox(&mut p.always_split, tr!(l, "Always (4 pieces)", "Immer (4 Teile)"))
+                    .on_hover_text(split_tip);
             });
             mm(ui, tr!(l, "Joint tolerance", "Passungsspiel"), &mut p.tolerance, 0.0..=1.0, tr!(l, "Clearance of the dovetail joints", "Spiel der Schwalbenschwanz-Steckverbindungen"));
         });
