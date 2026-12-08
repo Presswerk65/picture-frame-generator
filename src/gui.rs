@@ -90,6 +90,10 @@ struct App {
     zoom: f32,
     show_assembly: bool,
     preview_tex: Option<egui::TextureHandle>,
+    /// what the preview image shows, its supersampling and since when
+    view_cache: Option<(ViewKey, u32, Instant)>,
+    /// counts the designs received (part of the preview cache key)
+    design_gen: u64,
     /// pattern swatch of the front texture (key of the parameters, texture)
     swatch: Option<(String, Option<egui::TextureHandle>)>,
     thumbs: Thumbs,
@@ -132,6 +136,8 @@ impl Default for App {
             zoom: VIEW_DEFAULT.2,
             show_assembly: false,
             preview_tex: None,
+            view_cache: None,
+            design_gen: 0,
             swatch: None,
             thumbs: Thumbs::default(),
             output_dir,
@@ -941,6 +947,7 @@ impl App {
                 self.selected = 0;
             }
             self.result = Some(res);
+            self.design_gen += 1;
             self.result_params = Some(job.params);
             self.gen_ms = ms;
         }
@@ -999,10 +1006,12 @@ impl App {
         let notes = d.info.get(2..).unwrap_or_default();
         if !notes.is_empty() {
             ui.add_space(SP_XS);
-            // many notes (split frames) are folded by default to keep room for the preview
+            // many notes (split frames) or a small window: folded by default to
+            // keep room for the preview
             let id = ui.make_persistent_id(("notes", notes.len() > 3));
+            let roomy = ui.ctx().content_rect().height() > 720.0;
             let mut state =
-                egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, notes.len() <= 3);
+                egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, notes.len() <= 3 && roomy);
             let n = notes.len();
             let title = tr!(l, format!("Notes ({n})"), format!("Hinweise ({n})"));
             let galley = ui.painter().layout_no_wrap(title, FontId::proportional(theme::TEXT_BODY), pal.muted);
@@ -1110,144 +1119,84 @@ impl App {
                 hi[i] = hi[i].max(b[i]);
             }
         }
-        let c = [
-            (lo[0] + hi[0]) / 2.0,
-            (lo[1] + hi[1]) / 2.0,
-            (lo[2] + hi[2]) / 2.0,
-        ];
-        let diag = ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2))
-            .sqrt()
-            .max(1.0);
-        let scale = rect.width().min(rect.height()) / diag as f32 * 0.95 * self.zoom;
-        let (sy, cy) = self.yaw.sin_cos();
-        let (sp, cp) = self.pitch.sin_cos();
-        let center = rect.center();
-        // model -> view: (right, up, depth)
-        let xf = |v: [f64; 3]| -> [f32; 3] {
-            let x = (v[0] - c[0]) as f32;
-            let y = (v[1] - c[1]) as f32;
-            let z = (v[2] - c[2]) as f32;
-            let x1 = x * cy - y * sy;
-            let y1 = x * sy + y * cy;
-            let up = y1 * sp + z * cp;
-            let depth = y1 * cp - z * sp;
-            [x1, up, depth]
+        let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
+        let view = View::new(self.yaw, self.pitch);
+        // auto fit: the bounding box seen from the initial camera fills about
+        // 75 % of the viewport (independent of the rotation, so the model does
+        // not "breathe" while turning); the zoom is relative to that
+        let fit = {
+            let v0 = View::new(VIEW_DEFAULT.0, VIEW_DEFAULT.1);
+            let (mut ex, mut ey) = (1e-3f32, 1e-3f32);
+            for i in 0..8 {
+                let p = [
+                    if i & 1 == 0 { lo[0] } else { hi[0] },
+                    if i & 2 == 0 { lo[1] } else { hi[1] },
+                    if i & 4 == 0 { lo[2] } else { hi[2] },
+                ];
+                let q = v0.xf(p, c);
+                ex = ex.max(q[0].abs());
+                ey = ey.max(q[1].abs());
+            }
+            (0.75 * rect.width() / (2.0 * ex)).min(0.75 * rect.height() / (2.0 * ey))
         };
+        let scale = fit * self.zoom;
+        let center = rect.center();
         let to_screen = |v: [f32; 3]| Pos2::new(center.x + v[0] * scale, center.y - v[1] * scale);
 
         if show_bed {
-            // outline of the print bed
-            let bed = [
-                [c[0] - self.p.bed_x / 2.0, c[1] - self.p.bed_y / 2.0, lo[2]],
-                [c[0] + self.p.bed_x / 2.0, c[1] - self.p.bed_y / 2.0, lo[2]],
-                [c[0] + self.p.bed_x / 2.0, c[1] + self.p.bed_y / 2.0, lo[2]],
-                [c[0] - self.p.bed_x / 2.0, c[1] + self.p.bed_y / 2.0, lo[2]],
-            ];
-            let pts: Vec<Pos2> = bed.iter().map(|&v| to_screen(xf(v))).collect();
-            let clip = painter.with_clip_rect(rect.shrink(1.0));
-            for i in 0..4 {
-                clip.line_segment([pts[i], pts[(i + 1) % 4]], Stroke::new(1.0_f32, pal.bed));
-            }
+            self.paint_bed(&painter.with_clip_rect(rect.shrink(1.0)), &view, c, lo[2], &to_screen);
         }
 
-        let light = {
-            let l = [-0.4f32, 0.6, -0.7];
-            let n = (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt();
-            [l[0] / n, l[1] / n, l[2] / n]
-        };
-        // software rasteriser with z-buffer (pixel resolution)
+        // software rasteriser, re-run only when something changed; 2x
+        // supersampled once the view has been still for a moment
         let ppp = ui.ctx().pixels_per_point();
-        let (w, h) = (
-            ((rect.width() * ppp) as usize).max(1),
-            ((rect.height() * ppp) as usize).max(1),
-        );
-        let mut img = vec![Color32::TRANSPARENT; w * h];
-        let mut zbuf = vec![f32::INFINITY; w * h];
-        let to_px = |v: [f32; 3]| -> [f32; 3] {
-            let p = to_screen(v);
-            [(p.x - rect.left()) * ppp, (p.y - rect.top()) * ppp, v[2]]
+        let key = ViewKey {
+            design: self.design_gen,
+            assembly: !show_bed,
+            selected: self.selected,
+            yaw: self.yaw.to_bits(),
+            pitch: self.pitch.to_bits(),
+            zoom: self.zoom.to_bits(),
+            size: [(rect.width() * ppp) as u32, (rect.height() * ppp) as u32],
         };
-        for (mesh, base_col) in items {
-            let tv: Vec<[f32; 3]> = mesh.vertices.iter().map(|&v| xf(v)).collect();
-            let pv: Vec<[f32; 3]> = tv.iter().map(|&v| to_px(v)).collect();
-            for t in &mesh.triangles {
-                let (a, b, cc) = (tv[t[0] as usize], tv[t[1] as usize], tv[t[2] as usize]);
-                let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-                let wv = [cc[0] - a[0], cc[1] - a[1], cc[2] - a[2]];
-                // the view space (right, up, depth) is left-handed
-                let n = [
-                    -(u[1] * wv[2] - u[2] * wv[1]),
-                    -(u[2] * wv[0] - u[0] * wv[2]),
-                    -(u[0] * wv[1] - u[1] * wv[0]),
-                ];
-                let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-                if len < 1e-12 {
-                    continue;
-                }
-                let n = [n[0] / len, n[1] / len, n[2] / len];
-                if n[2] > 0.0 {
-                    continue; // back face
-                }
-                let shade =
-                    0.3 + 0.7 * (n[0] * light[0] + n[1] * light[1] + n[2] * light[2]).max(0.0);
-                let col = Color32::from_rgb(
-                    (base_col[0] as f32 * shade) as u8,
-                    (base_col[1] as f32 * shade) as u8,
-                    (base_col[2] as f32 * shade) as u8,
-                );
-                let (p0, p1, p2) = (pv[t[0] as usize], pv[t[1] as usize], pv[t[2] as usize]);
-                let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
-                if area.abs() < 1e-9 {
-                    continue;
-                }
-                let x0 = p0[0].min(p1[0]).min(p2[0]).floor().max(0.0) as usize;
-                let x1 = (p0[0].max(p1[0]).max(p2[0]).ceil() as isize).min(w as isize - 1);
-                let y0 = p0[1].min(p1[1]).min(p2[1]).floor().max(0.0) as usize;
-                let y1 = (p0[1].max(p1[1]).max(p2[1]).ceil() as isize).min(h as isize - 1);
-                if x1 < 0 || y1 < 0 {
-                    continue;
-                }
-                let edge = |a: [f32; 3], b: [f32; 3], x: f32, y: f32| {
-                    (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])
-                };
-                for y in y0..=y1 as usize {
-                    let py = y as f32 + 0.5;
-                    for x in x0..=x1 as usize {
-                        let px = x as f32 + 0.5;
-                        let w0 = edge(p1, p2, px, py) / area;
-                        let w1 = edge(p2, p0, px, py) / area;
-                        let w2 = 1.0 - w0 - w1;
-                        if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
-                            continue;
-                        }
-                        let z = w0 * p0[2] + w1 * p1[2] + w2 * p2[2];
-                        let i = y * w + x;
-                        if z < zbuf[i] {
-                            zbuf[i] = z;
-                            img[i] = col;
-                        }
-                    }
+        let ss = match &self.view_cache {
+            Some((k, ss, _)) if *k == key && *ss == 2 => None,
+            Some((k, _, since)) if *k == key => {
+                if since.elapsed() > Duration::from_millis(250) {
+                    Some(2)
+                } else {
+                    ui.ctx().request_repaint_after(Duration::from_millis(260));
+                    None
                 }
             }
+            _ => {
+                ui.ctx().request_repaint_after(Duration::from_millis(260));
+                Some(1)
+            }
+        };
+        if let Some(ss) = ss {
+            let image = rasterise(items, &view, c, rect.size(), scale, ppp * ss as f32);
+            match &mut self.preview_tex {
+                Some(t) => t.set(image, egui::TextureOptions::LINEAR),
+                None => {
+                    self.preview_tex =
+                        Some(ui.ctx().load_texture("preview", image, egui::TextureOptions::LINEAR))
+                }
+            }
+            let since = match &self.view_cache {
+                Some((k, _, since)) if *k == key => *since,
+                _ => Instant::now(),
+            };
+            self.view_cache = Some((key, ss, since));
         }
-        let image = egui::ColorImage::new([w, h], img);
-        let tex = match &mut self.preview_tex {
-            Some(t) => {
-                t.set(image, egui::TextureOptions::LINEAR);
-                t
-            }
-            None => self.preview_tex.insert(ui.ctx().load_texture(
-                "preview",
-                image,
-                egui::TextureOptions::LINEAR,
-            )),
-        };
-        painter.image(
-            tex.id(),
-            rect,
-            egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        if let Some(tex) = &self.preview_tex {
+            painter.image(
+                tex.id(),
+                rect,
+                egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
 
         // overlays: hints bottom left, what is shown bottom right
         let l = self.p.language;
@@ -1447,6 +1396,169 @@ impl App {
         } else {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
+    }
+}
+
+/// Camera rotation of the 3D preview.
+#[derive(Clone, Copy)]
+struct View {
+    sy: f32,
+    cy: f32,
+    sp: f32,
+    cp: f32,
+}
+
+impl View {
+    fn new(yaw: f32, pitch: f32) -> View {
+        let (sy, cy) = yaw.sin_cos();
+        let (sp, cp) = pitch.sin_cos();
+        View { sy, cy, sp, cp }
+    }
+
+    /// Model -> view space (right, up, depth), relative to the centre `c`.
+    fn xf(&self, v: [f64; 3], c: [f64; 3]) -> [f32; 3] {
+        let x = (v[0] - c[0]) as f32;
+        let y = (v[1] - c[1]) as f32;
+        let z = (v[2] - c[2]) as f32;
+        let x1 = x * self.cy - y * self.sy;
+        let y1 = x * self.sy + y * self.cy;
+        [x1, y1 * self.sp + z * self.cp, y1 * self.cp - z * self.sp]
+    }
+}
+
+/// Everything the rendered preview image depends on.
+#[derive(Clone, PartialEq)]
+struct ViewKey {
+    design: u64,
+    assembly: bool,
+    selected: usize,
+    yaw: u32,
+    pitch: u32,
+    zoom: u32,
+    size: [u32; 2],
+}
+
+fn normalized(v: [f32; 3]) -> [f32; 3] {
+    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    [v[0] / n, v[1] / n, v[2] / n]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// Software rasteriser with z-buffer. `scale` in points per mm, `px` pixels
+/// per point (2x for supersampling). Lighting: key light from the upper left,
+/// soft fill from the right, sky light from above and ambient, computed in
+/// linear colour; back faces (inside of open parts) are drawn darker.
+fn rasterise(items: &[(&Mesh, [u8; 3])], view: &View, c: [f64; 3], size: Vec2, scale: f32, px: f32) -> egui::ColorImage {
+    let (w, h) = (((size.x * px) as usize).max(1), ((size.y * px) as usize).max(1));
+    let mut img = vec![Color32::TRANSPARENT; w * h];
+    let mut zbuf = vec![f32::INFINITY; w * h];
+    let key = normalized([-0.45, 0.8, -0.55]);
+    let fill = normalized([0.7, 0.15, -0.7]);
+    let lin = |x: u8| (x as f32 / 255.0).powf(2.2);
+    let srgb = |x: f32| (x.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0 + 0.5) as u8;
+    let s = scale * px;
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    for (mesh, base) in items {
+        let base = [lin(base[0]), lin(base[1]), lin(base[2])];
+        let tv: Vec<[f32; 3]> = mesh.vertices.iter().map(|&v| view.xf(v, c)).collect();
+        let pv: Vec<[f32; 3]> = tv.iter().map(|v| [cx + v[0] * s, cy - v[1] * s, v[2]]).collect();
+        for t in &mesh.triangles {
+            let (a, b, cc) = (tv[t[0] as usize], tv[t[1] as usize], tv[t[2] as usize]);
+            let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let wv = [cc[0] - a[0], cc[1] - a[1], cc[2] - a[2]];
+            // the view space (right, up, depth) is left-handed
+            let n = [
+                -(u[1] * wv[2] - u[2] * wv[1]),
+                -(u[2] * wv[0] - u[0] * wv[2]),
+                -(u[0] * wv[1] - u[1] * wv[0]),
+            ];
+            let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            if len < 1e-12 {
+                continue;
+            }
+            let mut n = [n[0] / len, n[1] / len, n[2] / len];
+            let mut dim = 1.0;
+            if n[2] > 0.0 {
+                n = [-n[0], -n[1], -n[2]];
+                dim = 0.55;
+            }
+            let light = dim
+                * (0.12 + 0.62 * dot(n, key).max(0.0) + 0.25 * dot(n, fill).max(0.0) + 0.18 * (0.5 + 0.5 * n[1]));
+            let col = Color32::from_rgb(srgb(base[0] * light), srgb(base[1] * light), srgb(base[2] * light));
+            let (p0, p1, p2) = (pv[t[0] as usize], pv[t[1] as usize], pv[t[2] as usize]);
+            let area = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p1[1] - p0[1]) * (p2[0] - p0[0]);
+            if area.abs() < 1e-9 {
+                continue;
+            }
+            let x0 = p0[0].min(p1[0]).min(p2[0]).floor().max(0.0) as usize;
+            let x1 = (p0[0].max(p1[0]).max(p2[0]).ceil() as isize).min(w as isize - 1);
+            let y0 = p0[1].min(p1[1]).min(p2[1]).floor().max(0.0) as usize;
+            let y1 = (p0[1].max(p1[1]).max(p2[1]).ceil() as isize).min(h as isize - 1);
+            if x1 < 0 || y1 < 0 {
+                continue;
+            }
+            let edge = |a: [f32; 3], b: [f32; 3], x: f32, y: f32| (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+            for y in y0..=y1 as usize {
+                let py = y as f32 + 0.5;
+                for x in x0..=x1 as usize {
+                    let pxl = x as f32 + 0.5;
+                    let w0 = edge(p1, p2, pxl, py) / area;
+                    let w1 = edge(p2, p0, pxl, py) / area;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                        continue;
+                    }
+                    let z = w0 * p0[2] + w1 * p1[2] + w2 * p2[2];
+                    let i = y * w + x;
+                    if z < zbuf[i] {
+                        zbuf[i] = z;
+                        img[i] = col;
+                    }
+                }
+            }
+        }
+    }
+    egui::ColorImage::new([w, h], img)
+}
+
+impl App {
+    /// Print bed as a plate with a 10 mm grid (every 50 mm stronger).
+    fn paint_bed(&self, painter: &egui::Painter, view: &View, c: [f64; 3], z: f64, to_screen: &dyn Fn([f32; 3]) -> Pos2) {
+        let pal = theme::palette(painter.ctx());
+        let (bx, by) = (self.p.bed_x, self.p.bed_y);
+        let (x0, y0) = (c[0] - bx / 2.0, c[1] - by / 2.0);
+        let pt = |x: f64, y: f64| to_screen(view.xf([x, y, z], c));
+        painter.add(egui::Shape::convex_polygon(
+            vec![pt(x0, y0), pt(x0 + bx, y0), pt(x0 + bx, y0 + by), pt(x0, y0 + by)],
+            pal.bed_plate,
+            Stroke::NONE,
+        ));
+        for major in [false, true] {
+            let stroke = Stroke::new(1.0_f32, if major { pal.bed_grid_major } else { pal.bed_grid });
+            let mut k = 1;
+            while (k as f64) * 10.0 < bx {
+                if (k % 5 == 0) == major {
+                    let x = x0 + k as f64 * 10.0;
+                    painter.line_segment([pt(x, y0), pt(x, y0 + by)], stroke);
+                }
+                k += 1;
+            }
+            let mut k = 1;
+            while (k as f64) * 10.0 < by {
+                if (k % 5 == 0) == major {
+                    let y = y0 + k as f64 * 10.0;
+                    painter.line_segment([pt(x0, y), pt(x0 + bx, y)], stroke);
+                }
+                k += 1;
+            }
+        }
+        painter.add(egui::Shape::closed_line(
+            vec![pt(x0, y0), pt(x0 + bx, y0), pt(x0 + bx, y0 + by), pt(x0, y0 + by)],
+            Stroke::new(1.0_f32, pal.bed),
+        ));
     }
 }
 
