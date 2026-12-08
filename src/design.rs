@@ -951,7 +951,61 @@ fn boolean(rings: &[Vec<P2>], add: &[Vec<P2>], sub: &[Vec<P2>]) -> Vec<Vec<P2>> 
     if !sub.is_empty() {
         mp = mp.difference(&rings_to_mp(sub));
     }
-    mp_to_rings(&mp)
+    // The boolean operation drops collinear vertices (e.g. the mitre point in
+    // the middle of an octagon diagonal). Neighbouring layers without a
+    // boolean still have them, so put them back to keep the layers matching.
+    let mut out = mp_to_rings(&mp);
+    let inputs: Vec<P2> = rings.iter().chain(add).chain(sub).flatten().copied().collect();
+    for r in &mut out {
+        restore_collinear(r, &inputs);
+    }
+    out
+}
+
+/// Snaps vertices of `ring` that the boolean operation moved by a rounding
+/// error back onto the points of `pts`, then inserts every point of `pts`
+/// that lies on an edge of `ring` (but is not a vertex of it) into that edge.
+fn restore_collinear(ring: &mut Vec<P2>, pts: &[P2]) {
+    const EPS: f64 = 1e-6;
+    const SNAP: f64 = 2e-4;
+    for v in ring.iter_mut() {
+        if let Some(p) = pts
+            .iter()
+            .filter(|p| (p[0] - v[0]).abs() < SNAP && (p[1] - v[1]).abs() < SNAP)
+            .min_by(|a, b| {
+                let da = (a[0] - v[0]).hypot(a[1] - v[1]);
+                let db = (b[0] - v[0]).hypot(b[1] - v[1]);
+                da.partial_cmp(&db).unwrap()
+            })
+        {
+            *v = *p;
+        }
+    }
+    ring.dedup();
+    let mut res = Vec::with_capacity(ring.len());
+    for i in 0..ring.len() {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        res.push(a);
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let len2 = d[0] * d[0] + d[1] * d[1];
+        if len2 < EPS {
+            continue;
+        }
+        let mut on: Vec<(f64, P2)> = pts
+            .iter()
+            .filter_map(|&p| {
+                let v = [p[0] - a[0], p[1] - a[1]];
+                let t = (v[0] * d[0] + v[1] * d[1]) / len2;
+                let cross = (v[0] * d[1] - v[1] * d[0]).abs() / len2.sqrt();
+                let inner = t * len2.sqrt() > 1e-6 && (1.0 - t) * len2.sqrt() > 1e-6;
+                (inner && cross < EPS).then_some((t, p))
+            })
+            .collect();
+        on.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap());
+        on.dedup_by(|x, y| (x.0 - y.0).abs() * len2.sqrt() < 1e-6);
+        res.extend(on.into_iter().map(|x| x.1));
+    }
+    *ring = res;
 }
 
 /// Rectangle in a local frame: origin `o`, tangent `t`, normal `n`;
@@ -1190,15 +1244,25 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         + p.back_panel_thickness
         + 0.2;
 
-    // Hanger: minimum depth
+    // Hanger: minimum depth. The pocket must keep material in front of it and
+    // must not reach into the sloped front profile of the outer edge: the
+    // narrower the rail, the less of the profile it can sit beside.
     let hanger_depth = match p.hanger {
         Hanger::None => 0.0,
-        Hanger::Keyhole => KH_LIP + (KH_HEAD_R - KH_SHANK_R) + KH_POCKET + 1.2,
-    };
-    let hanger_depth = if hanger_depth > 0.0 && p.texture != Texture::None {
-        hanger_depth + p.texture_depth.clamp(0.1, 2.0)
-    } else {
-        hanger_depth
+        Hanger::Keyhole => {
+            let hole = KH_LIP + (KH_HEAD_R - KH_SHANK_R) + KH_POCKET;
+            let tex = if p.texture != Texture::None { p.texture_depth.clamp(0.1, 2.0) } else { 0.0 };
+            let rail = p.frame_width - p.overlap - p.picture_clearance;
+            // curved rails (oval) are narrower across the width of the keyhole
+            let curve = match (p.shape, p.hanger_count) {
+                (FrameShape::Oval, 2) => 2.5,
+                (FrameShape::Oval, _) => 1.0,
+                _ => 0.0,
+            };
+            let slack = rail - (KH_TRAVEL + 2.0 * KH_HEAD_R + 2.0 * WALL) - curve;
+            let profile = if p.profile == Profile::Flat { 0.0 } else { p.profile_size.max(0.0) };
+            hole + (1.2 + tex).max(profile - slack.max(0.0) + 0.2)
+        }
     };
     if front + rebate_depth < hanger_depth {
         let new = hanger_depth - rebate_depth;
@@ -1565,7 +1629,9 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     // ---------------- Hanger (position) ----------------
     let mut hangers: Vec<HangerFeature> = Vec::new();
     if p.hanger != Hanger::None {
-        let oq = &quarter(outer, ao, bo, 0.0).pts;
+        // outer contour at the bottom of the pocket (inside the front profile, if any)
+        let hole_z = m.depth - (KH_LIP + (KH_HEAD_R - KH_SHANK_R) + KH_POCKET);
+        let oq = &m.outer_q(hole_z).pts;
         let iq = &rebate_q.pts;
         // the top rail (k = 1) runs along the picture width
         let top_is_long = p.picture_width > p.picture_height;
@@ -2922,6 +2988,33 @@ mod tests {
                     assert!(frame_pieces(&d) > 1);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn large_profiles_stay_closed() {
+        // keyhole pocket next to a large front profile, octagon diagonal with
+        // snap pockets, split oval with dowels
+        let cases = [
+            Params { profile_size: 4.0, ..Params::default() },
+            Params { profile_size: 6.0, profile: Profile::Round, ..Params::default() },
+            Params { profile_size: 5.0, shape: FrameShape::Octagon, hanger: Hanger::None, ..Params::default() },
+            Params {
+                profile_size: 4.0,
+                shape: FrameShape::Oval,
+                frame_width: 40.0,
+                joint: Joint::Dowel,
+                always_split: true,
+                hanger: Hanger::None,
+                ..Params::default()
+            },
+            Params { profile_size: 4.0, shape: FrameShape::Oval, hanger_count: 2, ..Params::default() },
+        ];
+        for p in cases {
+            let d = check(&p);
+            let bad: Vec<&String> =
+                d.warnings.iter().filter(|w| !w.starts_with("Profile size limited")).collect();
+            assert!(bad.is_empty(), "{p:?}: {bad:?}");
         }
     }
 
