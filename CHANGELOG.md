@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.5.0] – 2026-12-16
 
 ### Added
 - "Reset view" button in the top right corner of the 3D preview (or double-click the view) restores the initial rotation and zoom.
