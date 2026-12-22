@@ -1,12 +1,18 @@
 # Changelog
 
-## [0.5.0] – 2026-12-16
+## [0.5.0] – 2026-12-22
 
 ### Added
 - "Reset view" button in the top right corner of the 3D preview (or double-click the view) restores the initial rotation and zoom.
 
 ### Changed
 - A failed export names the output folder in the error message.
+
+### Fixed
+- Frames with the textures "Bricks", "Hexagons" or "Grooves" could not be sliced in PrusaSlicer with the Arachne perimeter generator ("Flow::spacing() produced negative spacing"). The mesh grid of the texture is now turned against the pattern so that no groove runs along a grid line.
+
+### Removed
+- The stand "Clip-on feet (bottom)": the stand legs hooked in at the back are the only stand. Configuration files that still select the clip-on feet open with the stand legs.
 
 ## [0.4.0] – 2026-12-06
 

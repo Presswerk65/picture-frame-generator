@@ -248,6 +248,9 @@ pub fn swatch(p: &Params, n: usize) -> Option<Vec<u8>> {
 
 type P2 = [f64; 2];
 
+/// Angle of the texture mesh grid against the pattern (no multiple of 30°).
+const GRID_ANGLE_DEG: f64 = 13.0;
+
 fn smoothstep(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -396,11 +399,30 @@ pub fn apply_front(mesh: &mut Mesh, pat: &Pattern, depth: f64, border: f64, res:
     let mut displaced = 0;
     let base = mesh.vertices.len() as u32;
     let mut new_vertices: Vec<[f64; 3]> = Vec::new();
+    // The grid is turned against the pattern so that no grid line runs along a
+    // groove: straight grooves parallel to the grid (bricks, hexagons, grooves at
+    // 0°/60°/120°) give slices that make PrusaSlicer's Arachne perimeter
+    // generator fail ("Flow::spacing() produced negative spacing").
+    let (gs, gc) = (pat.sin.atan2(pat.cos) + GRID_ANGLE_DEG.to_radians()).sin_cos();
+    let to_grid = |x: f64, y: f64| [x * gc + y * gs, -x * gs + y * gc];
+    let (mut g_lo, mut g_hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for (x, y) in [(lo[0], lo[1]), (hi[0], lo[1]), (lo[0], hi[1]), (hi[0], hi[1])] {
+        let g = to_grid(x, y);
+        for i in 0..2 {
+            g_lo[i] = g_lo[i].min(g[i]);
+            g_hi[i] = g_hi[i].max(g[i]);
+        }
+    }
     let mut row = 0;
-    let mut y = lo[1] + dy / 2.0;
-    while y < hi[1] {
-        let mut x = lo[0] + if row % 2 == 0 { res / 2.0 } else { res };
-        while x < hi[0] {
+    let mut t = g_lo[1] + dy / 2.0;
+    while t < g_hi[1] {
+        let mut s = g_lo[0] + if row % 2 == 0 { res / 2.0 } else { res };
+        while s < g_hi[0] {
+            let (x, y) = (s * gc - t * gs, s * gs + t * gc);
+            s += res;
+            if x <= lo[0] || x >= hi[0] || y <= lo[1] || y >= hi[1] {
+                continue;
+            }
             let p = [x, y];
             if grid.inside(p) {
                 let d = grid.dist(p, border.max(res));
@@ -415,9 +437,8 @@ pub fn apply_front(mesh: &mut Mesh, pat: &Pattern, depth: f64, border: f64, res:
                     }
                 }
             }
-            x += res;
         }
-        y += dy;
+        t += dy;
         row += 1;
     }
     let mut tris = rest;

@@ -131,17 +131,17 @@ impl HangerSides {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Stand {
     None,
-    ClipOnFeet,
     /// two legs hooked into slots on the back of the side rails
+    /// (old configuration files with the removed clip-on feet get these)
+    #[serde(alias = "ClipOnFeet")]
     BackLegs,
 }
 
 impl Stand {
-    pub const ALL: [Stand; 3] = [Stand::None, Stand::BackLegs, Stand::ClipOnFeet];
+    pub const ALL: [Stand; 2] = [Stand::None, Stand::BackLegs];
     pub fn name(self, l: Language) -> &'static str {
         match self {
             Stand::None => tr!(l, "No stand", "Kein Standfuss"),
-            Stand::ClipOnFeet => tr!(l, "Clip-on feet (bottom)", "Steckfüsse (unten aufgesteckt)"),
             Stand::BackLegs => tr!(l, "Stand legs (hooked in at the back)", "Stützbeine (hinten eingehängt)"),
         }
     }
@@ -510,5 +510,11 @@ mod section_tests {
             p.reset_section(s);
         }
         assert_eq!(p, Params { language: Language::German, ..Params::default() });
+    }
+
+    #[test]
+    fn old_clip_on_feet_load_as_stand_legs() {
+        let p: Params = serde_json::from_str(r#"{"stand": "ClipOnFeet"}"#).unwrap();
+        assert_eq!(p.stand, Stand::BackLegs);
     }
 }

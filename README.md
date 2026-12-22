@@ -23,7 +23,7 @@ The frame assembles **without tools and without glue**.
   short side (hangs portrait), the long side (hangs landscape) or both at the same time (default:
   the frame can be hung portrait or landscape);
   one hanger in the middle or two per rail
-- **Stand**: stand legs hooked into the back of the side rails, or clip-on feet on the bottom rail – both with adjustable tilt
+- **Stand**: stand legs hooked into the back of the side rails, with adjustable tilt
 - **Joint type** for split frames:
   - *Dovetail*: pieces are joined at the centre of the sides (2 or 4 pieces)
   - *Hidden key, 45° mitre*: corners are mitred like a classic wooden frame and joined by
@@ -63,7 +63,6 @@ The frame assembles **without tools and without glue**.
 | Snap tabs | a slot behind each panel edge forms a spring beam with a nub (45° lead-in on the picture side); press the panel in, release by pushing the beam inwards through the slot |
 | Hanger | keyhole or sawtooth slot built into the frame, with a pocket for the nail head |
 | Stand legs | a hook on each leg drops into a slot in the back of a side rail; pushed down it locks, pushed up it comes off again (e.g. for hanging the frame) |
-| Clip-on feet | a foot with an angled slot is pushed onto the bottom rail |
 
 ## Print optimization
 
@@ -104,7 +103,6 @@ picture-frame-generator export --language german          # German messages and 
 | `hidden_keys.stl` | bow-tie keys (key joint only) |
 | `dowel_pins.stl` | dowel pins (dowel joint only) |
 | `stand_legs.stl` / `stand_leg.stl` | stand legs (if selected; `stand_leg.stl` is printed twice if both do not fit on the bed) |
-| `stand_feet.stl` | clip-on feet (if selected) |
 | `instructions.txt` | printing and assembly instructions |
 | `config.json` | parameters used |
 

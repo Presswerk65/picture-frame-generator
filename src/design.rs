@@ -784,51 +784,6 @@ fn leg_profile(y0: f64, bo: f64, depth: f64, tilt_deg: f64) -> Vec<Vec<P2>> {
     mp_to_rings(&body.union(&stem).union(&hook))
 }
 
-/// Height of the bottom of the frame slot above the table (side profile of a foot).
-fn foot_slot_height(frame_depth: f64, tilt_deg: f64) -> f64 {
-    let hw = frame_depth / 2.0 + 0.2;
-    (hw * tilt_deg.to_radians().sin() + 2.0).max(4.0)
-}
-
-/// Side profile of a clip-on foot (u = backwards, v = up).
-fn foot_profile(frame_depth: f64, tilt_deg: f64, frame_height: f64) -> Vec<Vec<P2>> {
-    use geo::{BooleanOps, Coord, LineString, MultiPolygon, Polygon};
-    let th = tilt_deg.to_radians();
-    let hw = frame_depth / 2.0 + 0.2;
-    let wt = 3.0;
-    let ds = 10.0;
-    let hb = foot_slot_height(frame_depth, tilt_deg);
-    let e = [th.sin(), th.cos()];
-    let n = [th.cos(), -th.sin()];
-    let rect = |a0: f64, a1: f64, b0: f64, b1: f64| -> Polygon<f64> {
-        let p = |a: f64, b: f64| Coord {
-            x: a * e[0] + b * n[0],
-            y: hb + a * e[1] + b * n[1],
-        };
-        Polygon::new(
-            LineString::from(vec![p(a0, b0), p(a0, b1), p(a1, b1), p(a1, b0), p(a0, b0)]),
-            vec![],
-        )
-    };
-    let axis_rect = |x0: f64, x1: f64, y0: f64, y1: f64| -> Polygon<f64> {
-        Polygon::new(
-            LineString::from(vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]),
-            vec![],
-        )
-    };
-    let u_front = -(hw + wt) * th.cos() - 12.0;
-    let u_back = (frame_height / 2.0 * th.sin() + 18.0).max(35.0);
-    let base = axis_rect(u_front, u_back, 0.0, hb);
-    let holder = rect(-2.0 * hb - 4.0, ds, -hw - wt, hw + wt);
-    let slot = rect(0.0, ds + 30.0, -hw, hw);
-    let body = MultiPolygon::new(vec![base]).union(&MultiPolygon::new(vec![holder]));
-    let body = body.intersection(&MultiPolygon::new(vec![axis_rect(
-        -1000.0, 1000.0, 0.0, 1000.0,
-    )]));
-    let body = body.difference(&MultiPolygon::new(vec![slot]));
-    mp_to_rings(&body)
-}
-
 // ---------------------------------------------------------------------------
 // Polygon booleans (geo) for pockets and tabs
 // ---------------------------------------------------------------------------
@@ -1535,29 +1490,6 @@ pub fn generate(p: &Params) -> Result<Design, String> {
     }
     let axis_cut = |k: usize| cuts.contains(&Cut::Axis(k));
 
-    // ---------------- Feet (position) ----------------
-    let foot_width;
-    let mut foot_x: Vec<f64> = Vec::new();
-    if p.stand == Stand::ClipOnFeet {
-        let corner = match outer {
-            Outline::Rect | Outline::Ellipse => 0.0,
-            Outline::Rounded(r) => r,
-            Outline::Octagon(c) => c,
-        };
-        let fw = 20.0;
-        let fx = ao - corner - fw / 2.0 - 4.0;
-        if matches!(outer, Outline::Ellipse) || fx < fw / 2.0 + 15.0 {
-            foot_width = 30.0;
-            foot_x.push(0.0);
-        } else {
-            foot_width = fw;
-            foot_x.push(-fx);
-            foot_x.push(fx);
-        }
-    } else {
-        foot_width = 0.0;
-    }
-
     // ---------------- Hanger (position) ----------------
     let mut hangers: Vec<HangerFeature> = Vec::new();
     if p.hanger != Hanger::None {
@@ -1896,8 +1828,6 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         &blocked_axis,
         &blocked_circles,
         &near_hangers,
-        &foot_x,
-        foot_width,
         &side_blocks,
         reach,
         short,
@@ -1910,13 +1840,13 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         let msg = tr!(
             l,
             format!(
-                "{missing} back panel fastener(s) omitted for lack of space (joints, hanger, feet); \
+                "{missing} back panel fastener(s) omitted for lack of space (joints, hanger, stand); \
                  {} remain on {sides} sides.",
                 anchors.len()
             ),
             format!(
                 "{missing} Rückwandbefestigung(en) aus Platzgründen weggelassen (Verbindungen, \
-                 Aufhängung, Füsse); {} verbleiben auf {sides} Seiten.",
+                 Aufhängung, Standfuss); {} verbleiben auf {sides} Seiten.",
                 anchors.len()
             )
         );
@@ -2268,45 +2198,6 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         }
     }
 
-    // ---------------- Feet ----------------
-    if !foot_x.is_empty() {
-        let rings = foot_profile(m.depth, p.tilt.clamp(0.0, 35.0), 2.0 * m.bo);
-        let foot = build_mesh(&[Layer::prism(0.0, foot_width, rings)]);
-        // assembly: profile (u backwards, v up) -> frame (slot axis = +y, across = +z)
-        {
-            let tilt = p.tilt.clamp(0.0, 35.0);
-            let th = tilt.to_radians();
-            let hb = foot_slot_height(m.depth, tilt);
-            let (e, n) = ([th.sin(), th.cos()], [th.cos(), -th.sin()]);
-            for &fx in &foot_x {
-                let mut f = foot.clone();
-                for v in &mut f.vertices {
-                    let (du, dv) = (v[0], v[1] - hb);
-                    let a = du * e[0] + dv * e[1];
-                    let b = du * n[0] + dv * n[1];
-                    // x mirrored to keep the orientation of the triangles
-                    *v = [fx - (v[2] - foot_width / 2.0), -m.bo + a, m.depth / 2.0 + b];
-                }
-                assembly.push((f, HARDWARE));
-            }
-        }
-        let (lo, hi) = foot.bbox();
-        let mut plate = Mesh::default();
-        for i in 0..foot_x.len() {
-            plate.append(&foot, [0.0, i as f64 * (hi[1] - lo[1] + 6.0), 0.0]);
-        }
-        plate.center_on_bed();
-        parts.push(Part {
-            name: tr!(
-                l,
-                format!("Stand feet ({} pcs)", foot_x.len()),
-                format!("Standfüsse ({} Stück)", foot_x.len())
-            ),
-            file: "stand_feet.stl".into(),
-            mesh: plate,
-        });
-    }
-
     // Self check: all meshes must be closed
     for part in &parts {
         let open = part.mesh.open_edges();
@@ -2352,7 +2243,6 @@ pub fn generate(p: &Params) -> Result<Design, String> {
         if p.joint == Joint::HiddenKey { cuts.len() } else { 0 },
         n_dowels,
         &hangers,
-        foot_x.len(),
         n_legs,
     );
 
@@ -2388,8 +2278,6 @@ fn anchor_positions(
     blocked_axis: &[Option<f64>; 4],
     blocked_circles: &[(P2, f64)],
     hangers: &[HangerFeature],
-    foot_x: &[f64],
-    foot_width: f64,
     side_blocks: &[(f64, f64)],
     reach: f64,
     short: f64,
@@ -2428,12 +2316,6 @@ fn anchor_positions(
             let c = c[0] * t[0] + c[1] * t[1];
             let w = h.half_width() + 3.0;
             blocked.push((c - w, c + w));
-        }
-        if k == 3 {
-            for &fx in foot_x {
-                let w = foot_width / 2.0 + 4.0;
-                blocked.push((fx - w, fx + w));
-            }
         }
         // slots of the stand legs in the side rails (s = y on side 0, -y on side 2)
         for &(y0, y1) in side_blocks {
@@ -2529,7 +2411,6 @@ fn instructions(
     n_keys: usize,
     n_dowels: usize,
     hangers: &[HangerFeature],
-    feet: usize,
     legs: usize,
 ) -> String {
     let l = p.language;
@@ -2820,20 +2701,6 @@ fn instructions(
         }
         n += 1;
     }
-    if feet > 0 {
-        let tilt = p.tilt;
-        s += &tr!(
-            l,
-            format!(
-                "  {n}. Standing: push the {feet} stand foot/feet onto the bottom rail from below \
-                 (tilt {tilt:.0}°).\n"
-            ),
-            format!(
-                "  {n}. Aufstellen: {feet} Standfuss/-füsse von unten auf die untere Rahmenleiste \
-                 stecken (Neigung {tilt:.0}°).\n"
-            )
-        );
-    }
     if legs > 0 {
         let tilt = p.tilt.clamp(5.0, 35.0);
         s += &tr!(
@@ -2897,15 +2764,15 @@ mod tests {
     fn german() {
         let d = check(&Params {
             language: Language::German,
-            stand: Stand::ClipOnFeet,
+            stand: Stand::BackLegs,
             ..Params::default()
         });
         assert_eq!(d.parts[0].name, "Rahmen");
         assert!(d.instructions.contains("ZUSAMMENBAU"));
         assert!(d.info[0].starts_with("Aussenmass"));
-        // the clip-on feet are part of the assembly view (snap tabs: no other hardware)
-        let feet = d.assembly.iter().filter(|(_, c)| *c == HARDWARE).count();
-        assert_eq!(feet, 2);
+        // the stand legs are part of the assembly view (snap tabs: no other hardware)
+        let legs = d.assembly.iter().filter(|(_, c)| *c == HARDWARE).count();
+        assert_eq!(legs, 2);
     }
 
     #[test]
@@ -2993,7 +2860,7 @@ mod tests {
                         picture_height: h,
                         shape,
                         joint,
-                        stand: Stand::ClipOnFeet,
+                        stand: Stand::BackLegs,
                         ..Params::default()
                     };
                     let d = check(&p);
