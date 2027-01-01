@@ -1,69 +1,93 @@
 name: Release
 
-# Builds the app for Linux, Windows and macOS when a version tag (v*) is
-# pushed and publishes a GitHub release with the notes from CHANGELOG.md.
+# Publishes a release as soon as master contains a version in Cargo.toml that
+# has no release yet. The tag (v<version>) is created together with the
+# release, so no tag has to be pushed by hand. The notes come from the section
+# of that version in CHANGELOG.md.
+#
+# The release waits for Linux and Windows only. The macOS packages are built
+# afterwards and added to the published release, because GitHub's macOS runners
+# are often unavailable for a long time.
 on:
   push:
-    tags: ["v*"]
+    branches: [master]
   # manual start: test build of all platforms without publishing a release
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build:
-    name: Build ${{ matrix.target }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # older Ubuntu = older glibc, so the binary runs on more distributions
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, name: linux-x86_64 }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x86_64 }
-          - { os: macos-latest, target: aarch64-apple-darwin, name: macos-arm64 }
-          - { os: macos-latest, target: x86_64-apple-darwin, name: macos-x86_64 }
+  prepare:
+    name: Check version
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+      label: ${{ steps.check.outputs.label }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
-      - name: Test
-        if: matrix.target != 'x86_64-apple-darwin'
-        run: cargo test --release --target ${{ matrix.target }}
-      - name: Build
-        run: cargo build --release --target ${{ matrix.target }}
-      - name: Package
-        shell: bash
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          version="${GITHUB_REF_NAME}"
-          [ "${GITHUB_REF_TYPE}" = "tag" ] || version="test-${GITHUB_SHA::7}"
-          dir="picture-frame-generator-${version}-${{ matrix.name }}"
-          mkdir "$dir"
-          cp README.md CHANGELOG.md "$dir/"
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            cp "target/${{ matrix.target }}/release/picture-frame-generator.exe" "$dir/"
-            7z a "$dir.zip" "$dir" > /dev/null
-          else
-            cp "target/${{ matrix.target }}/release/picture-frame-generator" "$dir/"
-            tar -czf "$dir.tar.gz" "$dir"
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          [ -n "$version" ] || { echo "::error::No version found in Cargo.toml"; exit 1; }
+          tag="v$version"
+
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "label=test-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.name }}
-          path: |
-            picture-frame-generator-*.tar.gz
-            picture-frame-generator-*.zip
+
+          releases="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
+          if grep -qxF "$tag" <<< "$releases"; then
+            echo "$tag is already released, nothing to do"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # an existing tag must point to this commit, otherwise the packages
+          # would not match the tagged source
+          git fetch --quiet --depth=1 origin 'refs/tags/*:refs/tags/*'
+          if git rev-parse --quiet --verify "refs/tags/$tag" > /dev/null &&
+             [ "$(git rev-parse "$tag^{commit}")" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $tag already exists on another commit"
+            exit 1
+          fi
+
+          if ! grep -qF "## [$version]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no section for $version"
+            exit 1
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+          echo "label=$tag" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/build.yml
+    with:
+      label: ${{ needs.prepare.outputs.label }}
+      # older Ubuntu = older glibc, so the binary runs on more distributions
+      targets: |
+        [
+          { "os": "ubuntu-22.04", "target": "x86_64-unknown-linux-gnu", "name": "linux-x86_64", "test": true },
+          { "os": "windows-latest", "target": "x86_64-pc-windows-msvc", "name": "windows-x86_64", "test": true }
+        ]
 
   release:
     name: Publish release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [prepare, build]
+    if: needs.prepare.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    # two quick pushes with the same new version: only the first one publishes
+    concurrency: publish-release
+    permissions:
+      contents: write
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -71,9 +95,10 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Release notes from CHANGELOG.md
+        env:
+          TAG: ${{ needs.prepare.outputs.label }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          awk -v v="$version" '
+          awk -v v="${TAG#v}" '
             /^## / { if (found) exit; if (index($0, "[" v "]")) { found = 1; next } }
             found { print }
           ' CHANGELOG.md > notes.md
@@ -81,10 +106,62 @@ jobs:
           cat notes.md
       - name: List files
         run: ls -la dist
-      - name: Create release
+      - name: Create tag and release
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.label }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --title "Picture Frame Generator ${GITHUB_REF_NAME#v}" \
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "$TAG was released by another run in the meantime"
+            exit 0
+          fi
+          gh release create "$TAG" dist/* \
+            --target "$GITHUB_SHA" \
+            --title "Picture Frame Generator ${TAG#v}" \
             --notes-file notes.md
+          echo "published=true" >> "$GITHUB_OUTPUT"
+
+  macos:
+    name: Build macOS
+    needs: [prepare, release]
+    # after the release, or directly in a manual test build
+    if: >-
+      !cancelled() && (needs.release.outputs.published == 'true' ||
+      (github.event_name == 'workflow_dispatch' && needs.prepare.result == 'success'))
+    uses: ./.github/workflows/build.yml
+    with:
+      label: ${{ needs.prepare.outputs.label }}
+      targets: |
+        [
+          { "os": "macos-latest", "target": "aarch64-apple-darwin", "name": "macos-arm64", "test": true },
+          { "os": "macos-latest", "target": "x86_64-apple-darwin", "name": "macos-x86_64", "test": false }
+        ]
+
+  macos-upload:
+    name: Add macOS packages to the release
+    needs: [prepare, release, macos]
+    # also when only one of the two macOS builds succeeded
+    if: ${{ !cancelled() && needs.release.outputs.published == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: macos-*
+          merge-multiple: true
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.label }}
+        run: |
+          shopt -s nullglob
+          files=(dist/*)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::warning::No macOS packages were built for $TAG"
+            exit 0
+          fi
+          gh release upload "$TAG" "${files[@]}" --clobber

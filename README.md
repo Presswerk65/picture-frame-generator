@@ -75,7 +75,8 @@ The frame assembles **without tools and without glue**.
 ## Download
 
 Ready-to-run versions for Windows, macOS and Linux are attached to each
-[release](https://github.com/Presswerk65/picture-frame-generator/releases/latest).
+[release](https://github.com/Presswerk65/picture-frame-generator/releases/latest). The macOS packages can follow a
+little later than the others.
 Unpack and start `picture-frame-generator`. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Build and run
@@ -123,3 +124,8 @@ cargo test --release
 
 The tests generate every combination of shape, profile, hanger (incl. sides and number) and stand, plus split large formats,
 and check every mesh for watertightness, positive volume and fit on the print bed.
+
+## Releasing
+
+Raise the version in `Cargo.toml` and `Cargo.lock`, turn the "Unreleased" section in `CHANGELOG.md` into
+`## [x.y.z] – date` and push to `master`. The release workflow then creates the tag and the GitHub release.
