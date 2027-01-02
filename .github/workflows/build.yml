@@ -1,0 +1,60 @@
+name: Build packages
+
+# Reusable: tests, builds and packages the app for the given targets.
+on:
+  workflow_call:
+    inputs:
+      targets:
+        description: 'JSON list of { os, target, name, test }'
+        type: string
+        required: true
+      label:
+        description: Version label used in the package names
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.targets) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Test
+        if: matrix.test
+        run: cargo test --release --target ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        env:
+          LABEL: ${{ inputs.label }}
+        run: |
+          dir="picture-frame-generator-${LABEL}-${{ matrix.name }}"
+          mkdir "$dir"
+          cp README.md CHANGELOG.md "$dir/"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp "target/${{ matrix.target }}/release/picture-frame-generator.exe" "$dir/"
+            7z a "$dir.zip" "$dir" > /dev/null
+          else
+            cp "target/${{ matrix.target }}/release/picture-frame-generator" "$dir/"
+            tar -czf "$dir.tar.gz" "$dir"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            picture-frame-generator-*.tar.gz
+            picture-frame-generator-*.zip
